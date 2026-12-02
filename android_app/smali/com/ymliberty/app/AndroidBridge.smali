@@ -42,7 +42,25 @@
 .end method
 
 .method public updateMedia(Ljava/lang/String;Ljava/lang/String;ZIILjava/lang/String;)V
-    .registers 12
+    .locals 8
+    .annotation runtime Landroid/webkit/JavascriptInterface;
+    .end annotation
+
+    move-object v0, p0
+    move-object v1, p1
+    move-object v2, p2
+    move v3, p3
+    move v4, p4
+    move v5, p5
+    move-object v6, p6
+    const/4 v7, 0x0
+    invoke-virtual/range {v0 .. v7}, Lcom/ymliberty/app/AndroidBridge;->updateMediaWithLike(Ljava/lang/String;Ljava/lang/String;ZIILjava/lang/String;Ljava/lang/String;)V
+
+    return-void
+.end method
+
+.method public updateMediaWithLike(Ljava/lang/String;Ljava/lang/String;ZIILjava/lang/String;Ljava/lang/String;)V
+    .locals 5
     .annotation runtime Landroid/webkit/JavascriptInterface;
     .end annotation
 
@@ -82,6 +100,10 @@
     const-string v1, "coverUrl"
 
     invoke-virtual {v0, v1, p6}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    const-string v1, "likeAction"
+
+    invoke-virtual {v0, v1, p7}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
 
     iget-object v1, p0, Lcom/ymliberty/app/AndroidBridge;->mContext:Landroid/content/Context;
 
@@ -301,6 +323,121 @@
     :cond_download_url_fail
     const-string v0, ""
     return-object v0
+.end method
+
+.method private getAudioCacheDir()Ljava/io/File;
+    .locals 3
+
+    iget-object v0, p0, Lcom/ymliberty/app/AndroidBridge;->mContext:Landroid/content/Context;
+    invoke-virtual {v0}, Landroid/content/Context;->getCacheDir()Ljava/io/File;
+    move-result-object v0
+    new-instance v1, Ljava/io/File;
+    const-string v2, "ym-downloads"
+    invoke-direct {v1, v0, v2}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    return-object v1
+.end method
+
+.method public getAudioCacheFiles()Ljava/lang/String;
+    .locals 9
+    .annotation runtime Landroid/webkit/JavascriptInterface;
+    .end annotation
+
+    :try_start
+    new-instance v0, Lorg/json/JSONObject;
+    invoke-direct {v0}, Lorg/json/JSONObject;-><init>()V
+    invoke-direct {p0}, Lcom/ymliberty/app/AndroidBridge;->getAudioCacheDir()Ljava/io/File;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/io/File;->listFiles()[Ljava/io/File;
+    move-result-object v1
+    if-eqz v1, :done
+    array-length v2, v1
+    const/4 v3, 0x0
+
+    :next_file
+    if-ge v3, v2, :done
+    aget-object v4, v1, v3
+    add-int/lit8 v3, v3, 0x1
+    invoke-virtual {v4}, Ljava/io/File;->isFile()Z
+    move-result v5
+    if-eqz v5, :next_file
+    invoke-virtual {v4}, Ljava/io/File;->getName()Ljava/lang/String;
+    move-result-object v5
+    const-string v6, ".mp3"
+    invoke-virtual {v5, v6}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v6
+    if-nez v6, :read_size
+    const-string v6, ".flac"
+    invoke-virtual {v5, v6}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v6
+    if-nez v6, :read_size
+    const-string v6, ".mp3.part"
+    invoke-virtual {v5, v6}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v6
+    if-nez v6, :read_size
+    const-string v6, ".flac.part"
+    invoke-virtual {v5, v6}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v6
+    if-eqz v6, :next_file
+
+    :read_size
+    new-instance v6, Lorg/json/JSONArray;
+    invoke-direct {v6}, Lorg/json/JSONArray;-><init>()V
+    invoke-virtual {v4}, Ljava/io/File;->length()J
+    move-result-wide v7
+    invoke-virtual {v6, v7, v8}, Lorg/json/JSONArray;->put(J)Lorg/json/JSONArray;
+    invoke-virtual {v4}, Ljava/io/File;->lastModified()J
+    move-result-wide v7
+    invoke-virtual {v6, v7, v8}, Lorg/json/JSONArray;->put(J)Lorg/json/JSONArray;
+    invoke-virtual {v0, v5, v6}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    goto :next_file
+
+    :done
+    invoke-virtual {v0}, Lorg/json/JSONObject;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :try_end
+    .catch Ljava/lang/Exception; {:try_start .. :try_end} :failed
+
+    :failed
+    const-string v0, ""
+    return-object v0
+.end method
+
+.method public deleteAudioCacheFile(Ljava/lang/String;)Z
+    .locals 3
+    .annotation runtime Landroid/webkit/JavascriptInterface;
+    .end annotation
+
+    if-eqz p1, :failed
+    :try_start
+    invoke-direct {p0}, Lcom/ymliberty/app/AndroidBridge;->getAudioCacheDir()Ljava/io/File;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
+    move-result-object v0
+    new-instance v1, Ljava/io/File;
+    invoke-direct {v1, v0, p1}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {v1}, Ljava/io/File;->getCanonicalFile()Ljava/io/File;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Ljava/io/File;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-eqz v1, :failed
+    invoke-virtual {v2}, Ljava/io/File;->getParentFile()Ljava/io/File;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/io/File;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-eqz v1, :failed
+    invoke-virtual {v2}, Ljava/io/File;->isFile()Z
+    move-result v1
+    if-eqz v1, :failed
+    invoke-virtual {v2}, Ljava/io/File;->delete()Z
+    move-result v1
+    return v1
+    :try_end
+    .catch Ljava/lang/Exception; {:try_start .. :try_end} :failed
+
+    :failed
+    const/4 v0, 0x0
+    return v0
 .end method
 
 .method public deleteDownloadedTrack(Ljava/lang/String;)Z

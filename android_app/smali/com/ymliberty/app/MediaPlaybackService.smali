@@ -16,6 +16,8 @@
 
 .field private mIsPlaying:Z
 
+.field private mLikeAction:Ljava/lang/String;
+
 .field private mMediaSession:Landroid/media/session/MediaSession;
 
 .field private mPositionMs:J
@@ -386,51 +388,11 @@
 
     :try_start_0
     # 1. Update MediaSession
+    invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->updatePlaybackState()V
+
     iget-object v4, p0, Lcom/ymliberty/app/MediaPlaybackService;->mMediaSession:Landroid/media/session/MediaSession;
 
     if-eqz v4, :cond_skip_session
-
-    new-instance v5, Landroid/media/session/PlaybackState$Builder;
-
-    invoke-direct {v5}, Landroid/media/session/PlaybackState$Builder;-><init>()V
-
-    # Actions bitmask: PLAY|PAUSE|SKIP_PREV|SKIP_NEXT|SEEK_TO and friends.
-    # This was 0x337, which sets SKIP_TO_PREVIOUS (0x10) but NOT
-    # SKIP_TO_NEXT (0x40) - the two nibbles look nearly identical, so the next
-    # button was silently dropped. From API 33 SystemUI ignores the
-    # Notification.Action buttons entirely and derives the media controls from
-    # this mask alone, so the omission meant no "next track" control at all.
-    #   0x377 = 0x1 STOP | 0x2 PAUSE | 0x4 PLAY | 0x10 SKIP_PREV
-    #         | 0x20 FAST_FORWARD | 0x40 SKIP_NEXT | 0x100 SEEK_TO | 0x200 SET_RATING
-    const-wide/16 v6, 0x377
-
-    invoke-virtual {v5, v6, v7}, Landroid/media/session/PlaybackState$Builder;->setActions(J)Landroid/media/session/PlaybackState$Builder;
-
-    iget-boolean v6, p0, Lcom/ymliberty/app/MediaPlaybackService;->mIsPlaying:Z
-
-    if-eqz v6, :cond_paused
-
-    const/4 v6, 0x3
-
-    const/high16 v9, 0x3f800000    # 1.0f speed
-
-    goto :goto_state
-
-    :cond_paused
-    const/4 v6, 0x2
-
-    const/4 v9, 0x0             # 0.0f speed
-
-    :goto_state
-    iget-wide v7, p0, Lcom/ymliberty/app/MediaPlaybackService;->mPositionMs:J
-
-    invoke-virtual/range {v5 .. v9}, Landroid/media/session/PlaybackState$Builder;->setState(IJF)Landroid/media/session/PlaybackState$Builder;
-
-    invoke-virtual {v5}, Landroid/media/session/PlaybackState$Builder;->build()Landroid/media/session/PlaybackState;
-
-    move-result-object v5
-
-    invoke-virtual {v4, v5}, Landroid/media/session/MediaSession;->setPlaybackState(Landroid/media/session/PlaybackState;)V
 
     new-instance v5, Landroid/media/MediaMetadata$Builder;
 
@@ -824,6 +786,14 @@
 
     invoke-virtual {v4, v3}, Landroid/app/Notification$Builder;->addAction(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;
 
+    # Android 12 and earlier derive expanded controls from notification actions.
+    sget v5, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v6, 0x21
+    if-ge v5, v6, :cond_skip_like_notification
+
+    invoke-direct {p0, v4}, Lcom/ymliberty/app/MediaPlaybackService;->addLikeNotificationAction(Landroid/app/Notification$Builder;)V
+
+    :cond_skip_like_notification
     invoke-virtual {v4}, Landroid/app/Notification$Builder;->build()Landroid/app/Notification;
 
     move-result-object v0
@@ -909,18 +879,27 @@
     return-object v0
 .end method
 
-.method public applyCoverBitmap(Landroid/graphics/Bitmap;)V
-    .registers 2
+.method public applyCoverBitmap(Landroid/graphics/Bitmap;Ljava/lang/String;)V
+    .locals 1
+
+    sget-object v0, Lcom/ymliberty/app/MediaPlaybackService;->sInstance:Lcom/ymliberty/app/MediaPlaybackService;
+    if-ne p0, v0, :cond_exit
+
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+    invoke-virtual {v0, p2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_exit
 
     iput-object p1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
 
     invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->updateNotification()V
 
+    :cond_exit
     return-void
 .end method
 
-.method public onCoverLoaded(Landroid/graphics/Bitmap;)V
-    .registers 5
+.method public onCoverLoaded(Landroid/graphics/Bitmap;Ljava/lang/String;)V
+    .locals 2
 
     new-instance v0, Landroid/os/Handler;
 
@@ -932,7 +911,7 @@
 
     new-instance v1, Lcom/ymliberty/app/CoverUpdateRunnable;
 
-    invoke-direct {v1, p0, p1}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Landroid/graphics/Bitmap;)V
+    invoke-direct {v1, p0, p1, p2}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Landroid/graphics/Bitmap;Ljava/lang/String;)V
 
     invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
 
@@ -1229,6 +1208,14 @@
     iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mArtist:Ljava/lang/String;
 
     :cond_24
+    const-string v0, "likeAction"
+
+    invoke-virtual {p1, v0}, Landroid/content/Intent;->getStringExtra(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mLikeAction:Ljava/lang/String;
+
     const-string v0, "isPlaying"
 
     const/4 v1, 0x0
@@ -1280,6 +1267,13 @@
     if-nez v1, :cond_4f
 
     iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+
+    const/4 v1, 0x0
+    iput-object v1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+
+    invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+    move-result v1
+    if-nez v1, :cond_4f
 
     new-instance v1, Ljava/lang/Thread;
 
@@ -1344,6 +1338,17 @@
     return v0
 
     :cond_72
+    invoke-virtual {p0, v0}, Lcom/ymliberty/app/MediaPlaybackService;->dispatchLikeAction(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_prev
+
+    const/4 v0, 0x1
+
+    return v0
+
+    :cond_prev
     const-string v1, "com.ymliberty.app.ACTION_PREV"
 
     invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
@@ -1369,9 +1374,17 @@
 .end method
 
 .method public onSeek(J)V
-    .locals 8
+    .locals 0
 
     iput-wide p1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mPositionMs:J
+
+    invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->updatePlaybackState()V
+
+    return-void
+.end method
+
+.method private updatePlaybackState()V
+    .locals 6
 
     iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mMediaSession:Landroid/media/session/MediaSession;
 
@@ -1381,12 +1394,20 @@
 
     invoke-direct {v1}, Landroid/media/session/PlaybackState$Builder;-><init>()V
 
-    # Must match the mask in updateNotification(): re-publishing 0x337 here
-    # would drop SKIP_TO_NEXT again on every seek.
+    # Preserve the transport controls when publishing position or like changes.
     const-wide/16 v2, 0x377
 
     invoke-virtual {v1, v2, v3}, Landroid/media/session/PlaybackState$Builder;->setActions(J)Landroid/media/session/PlaybackState$Builder;
 
+    invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->buildLikeAction()Landroid/media/session/PlaybackState$CustomAction;
+
+    move-result-object v2
+
+    if-eqz v2, :cond_state
+
+    invoke-virtual {v1, v2}, Landroid/media/session/PlaybackState$Builder;->addCustomAction(Landroid/media/session/PlaybackState$CustomAction;)Landroid/media/session/PlaybackState$Builder;
+
+    :cond_state
     iget-boolean v2, p0, Lcom/ymliberty/app/MediaPlaybackService;->mIsPlaying:Z
 
     if-eqz v2, :cond_paused
@@ -1403,7 +1424,7 @@
     const/4 v5, 0x0
 
     :goto_state
-    move-wide v3, p1
+    iget-wide v3, p0, Lcom/ymliberty/app/MediaPlaybackService;->mPositionMs:J
 
     invoke-virtual/range {v1 .. v5}, Landroid/media/session/PlaybackState$Builder;->setState(IJF)Landroid/media/session/PlaybackState$Builder;
 
@@ -1415,4 +1436,101 @@
 
     :cond_exit
     return-void
+.end method
+
+.method private buildLikeAction()Landroid/media/session/PlaybackState$CustomAction;
+    .locals 6
+
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mLikeAction:Ljava/lang/String;
+    invoke-static {v0}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+    move-result v1
+    if-nez v1, :cond_no_action
+
+    const-string v1, "unlike:"
+    invoke-virtual {v0, v1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+    move-result v1
+    if-eqz v1, :cond_unliked
+
+    const-string v1, "ic_heart_filled"
+    const-string v2, "Убрать лайк"
+    goto :goto_icon
+
+    :cond_unliked
+    const-string v1, "ic_heart_outline"
+    const-string v2, "Поставить лайк"
+
+    :goto_icon
+    invoke-virtual {p0}, Landroid/app/Service;->getResources()Landroid/content/res/Resources;
+    move-result-object v3
+    invoke-virtual {p0}, Landroid/app/Service;->getPackageName()Ljava/lang/String;
+    move-result-object v4
+    const-string v5, "drawable"
+    invoke-virtual {v3, v1, v5, v4}, Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I
+    move-result v1
+    if-eqz v1, :cond_no_action
+
+    new-instance v3, Landroid/media/session/PlaybackState$CustomAction$Builder;
+    invoke-direct {v3, v0, v2, v1}, Landroid/media/session/PlaybackState$CustomAction$Builder;-><init>(Ljava/lang/String;Ljava/lang/CharSequence;I)V
+    invoke-virtual {v3}, Landroid/media/session/PlaybackState$CustomAction$Builder;->build()Landroid/media/session/PlaybackState$CustomAction;
+    move-result-object v0
+    return-object v0
+
+    :cond_no_action
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method private addLikeNotificationAction(Landroid/app/Notification$Builder;)V
+    .locals 5
+
+    invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->buildLikeAction()Landroid/media/session/PlaybackState$CustomAction;
+    move-result-object v0
+    if-eqz v0, :cond_exit
+
+    new-instance v1, Landroid/content/Intent;
+    const-class v2, Lcom/ymliberty/app/MediaPlaybackService;
+    invoke-direct {v1, p0, v2}, Landroid/content/Intent;-><init>(Landroid/content/Context;Ljava/lang/Class;)V
+    invoke-virtual {v0}, Landroid/media/session/PlaybackState$CustomAction;->getAction()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/content/Intent;->setAction(Ljava/lang/String;)Landroid/content/Intent;
+
+    const/4 v2, 0x4
+    const/high16 v3, 0x4000000
+    invoke-static {p0, v2, v1, v3}, Landroid/app/PendingIntent;->getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;
+    move-result-object v1
+
+    invoke-virtual {v0}, Landroid/media/session/PlaybackState$CustomAction;->getIcon()I
+    move-result v2
+    invoke-virtual {v0}, Landroid/media/session/PlaybackState$CustomAction;->getName()Ljava/lang/CharSequence;
+    move-result-object v3
+
+    new-instance v4, Landroid/app/Notification$Action$Builder;
+    invoke-direct {v4, v2, v3, v1}, Landroid/app/Notification$Action$Builder;-><init>(ILjava/lang/CharSequence;Landroid/app/PendingIntent;)V
+    invoke-virtual {v4}, Landroid/app/Notification$Action$Builder;->build()Landroid/app/Notification$Action;
+    move-result-object v0
+    invoke-virtual {p1, v0}, Landroid/app/Notification$Builder;->addAction(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;
+
+    :cond_exit
+    return-void
+.end method
+
+.method dispatchLikeAction(Ljava/lang/String;)Z
+    .locals 1
+
+    invoke-static {p1}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+    move-result v0
+    if-nez v0, :cond_ignored
+
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mLikeAction:Ljava/lang/String;
+    invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_ignored
+
+    invoke-static {p1}, Lcom/ymliberty/app/MainActivity;->onMediaAction(Ljava/lang/String;)V
+    const/4 v0, 0x1
+    return v0
+
+    :cond_ignored
+    const/4 v0, 0x0
+    return v0
 .end method

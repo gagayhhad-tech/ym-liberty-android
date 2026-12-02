@@ -11,6 +11,11 @@ window.alert = function(msg) {
 // absolute "/favicon.png" would resolve to file:///favicon.png and never load.
 // Always reference the bundled asset relatively.
 const PLACEHOLDER_COVER = 'favicon.png';
+const DOWNLOADED_TRACKS_KEY = 'ym_downloaded_tracks_v1';
+const AUTO_CACHE_LIKES_KEY = 'ym_auto_cache_likes';
+const AUTO_CACHE_LIMIT_KEY = 'ym_auto_cache_limit_gb';
+const CACHE_GIGABYTE = 1024 ** 3;
+const DOWNLOADED_TRACK_ICON = '<span class="track-download-state" title="Загружено"><i class="bi bi-check-circle-fill"></i></span>';
 
 // A compact personal hub keeps the main Wave action prominent while exposing
 // the most-used collection destinations without changing the three-tab nav.
@@ -117,6 +122,8 @@ playerB.addEventListener('play', () => {
 
 let activePlayer = playerA;
 let preloadPlayer = playerB;
+let playbackRequestId = 0;
+let pendingOfflineSeek = null;
 let autoPausedTrackId = null;
 function clearNoisyAutoResume() {
   autoPausedTrackId = null;
@@ -132,6 +139,8 @@ const state = {
   token: localStorage.getItem('ym_token') || '',
   user: null,
   tracks: [], // Library tracks
+  likedTrackIds: new Set(),
+  likesLoaded: false,
   collectionTagFilter: null,
   queue: [], // Current play queue
   queueIndex: 0,
@@ -246,6 +255,7 @@ dom.navBtns.forEach(btn => {
         view.classList.remove('active');
       }
     });
+    if (targetId === 'view-settings') refreshAudioCacheUsage();
     syncDynamicBackground();
     if (typeof startAuraLoop === 'function') startAuraLoop();
   });
@@ -579,6 +589,12 @@ async function fetchLibrary(token) {
     state.user = data.user;
     state.tracks = data.tracks || [];
     state.likedTrackIds = new Set(state.tracks.map(t => String(t.id)));
+    state.likesLoaded = true;
+    if (state.currentTrack) {
+      updateLikeButton();
+      syncNativeMedia();
+    }
+    cacheCurrentLikedTrack();
     
     // Update UI
     dom.authModal.classList.add('hidden');
@@ -736,11 +752,13 @@ function renderTracks() {
     return;
   }
   
+  const downloadedTrackIds = new Set(getDownloadedTrackRegistry().map(track => String(track?.id)));
   visibleTracks.forEach(track => {
     if (!track) return;
     
     const div = document.createElement('div');
     div.className = 'track-item';
+    div.dataset.trackId = String(track.id);
     
     const artist = track.artists || 'Unknown Artist';
     let coverUrl = track.coverUri || PLACEHOLDER_COVER;
@@ -750,9 +768,7 @@ function renderTracks() {
     }
     const isExplicit = track.explicit || track.contentWarning === 'explicit';
     const badgeHtml = track.isLiberty ? `<span class="liberty-badge"><i class="bi bi-gem"></i></span>` : (isExplicit ? `<span class="explicit-badge">E</span>` : '');
-    const downloadedHtml = isTrackDownloaded(track.id, artist, track.title)
-      ? '<span class="track-download-state" title="Загружено"><i class="bi bi-check-circle-fill"></i></span>'
-      : '';
+    const downloadedHtml = isTrackDownloaded(track.id, artist, track.title, downloadedTrackIds) ? DOWNLOADED_TRACK_ICON : '';
     div._trackData = track;
     div.innerHTML = `
       <img src="${coverUrl}" loading="lazy" alt="cover">
@@ -804,23 +820,46 @@ async function sendFeedback(type, trackId, duration, trackLengthSeconds) {
 
 // Stream Cache & Gapless Audio Preloader
 const streamCache = new Map(); // id -> Promise<{ streamUrl, ... }>
+const STREAM_CACHE_LIMIT = 100;
 let preloadedTrack = null;     // { id, streamUrl, ... }
 let preloadPromise = null;
 
 async function fetchTrackStream(id, forceRefresh = false, qualityOverride = null) {
   const idStr = String(id);
-  const cacheKey = qualityOverride ? `${idStr}:${qualityOverride}` : idStr;
-  if (!forceRefresh && streamCache.has(cacheKey)) {
-    return streamCache.get(cacheKey);
+  if (!forceRefresh && !qualityOverride) {
+    const cachedUrl = getCachedTrackUrl(idStr);
+    if (cachedUrl) return { streamUrl: cachedUrl };
   }
-  const p = YandexClient.getStreamUrl(idStr, state.token, qualityOverride);
+  const cacheKey = qualityOverride ? `${idStr}:${qualityOverride}` : idStr;
+  const cached = streamCache.get(cacheKey);
+  streamCache.delete(cacheKey);
+  if (!forceRefresh && cached) {
+    streamCache.set(cacheKey, cached);
+    return cached;
+  }
+  const p = YandexClient.getStreamUrl(idStr, state.token, qualityOverride).then(data => {
+    if (!data?.streamUrl) throw new Error('No track stream URL');
+    return data;
+  });
   streamCache.set(cacheKey, p);
+  if (streamCache.size > STREAM_CACHE_LIMIT) streamCache.delete(streamCache.keys().next().value);
   try {
     return await p;
   } catch(e) {
-    streamCache.delete(cacheKey);
+    if (streamCache.get(cacheKey) === p) streamCache.delete(cacheKey);
     throw e;
   }
+}
+
+function getShuffleIndex() {
+  const { queue, queueIndex, nextShuffleIndex } = state;
+  const excludeCurrent = queue.length > 1 && queueIndex >= 0 && queueIndex < queue.length;
+  if (Number.isInteger(nextShuffleIndex) && nextShuffleIndex >= 0 && nextShuffleIndex < queue.length &&
+      (!excludeCurrent || nextShuffleIndex !== queueIndex)) {
+    return nextShuffleIndex;
+  }
+  const randomIndex = Math.floor(Math.random() * (queue.length - Number(excludeCurrent)));
+  return excludeCurrent && randomIndex >= queueIndex ? randomIndex + 1 : randomIndex;
 }
 
 function getNextTrack() {
@@ -836,9 +875,7 @@ function getNextTrack() {
     return null;
   } else {
     if (state.isShuffle) {
-      if (state.nextShuffleIndex === undefined || state.nextShuffleIndex === null) {
-        state.nextShuffleIndex = Math.floor(Math.random() * state.queue.length);
-      }
+      state.nextShuffleIndex = getShuffleIndex();
       return state.queue[state.nextShuffleIndex];
     } else {
       let nextIdx = state.queueIndex + 1;
@@ -850,7 +887,7 @@ function getNextTrack() {
 
 async function preloadNextTrack() {
   try {
-    if (state.queueMode === 'downloads') return;
+    if (crossfade || state.queueMode === 'downloads') return;
     if (!state.token) return;
     if (state.queueMode === 'vibe' && state.queueIndex + 2 >= state.queue.length) {
       fetchMoreVibeTracks().catch(() => {});
@@ -860,7 +897,7 @@ async function preloadNextTrack() {
     if (!nextTrack || !nextTrack.id) return;
     const nextId = String(nextTrack.id);
 
-    if (preloadedTrack && String(preloadedTrack.id) === nextId && preloadPlayer.src) {
+    if (preloadedTrack?.id === nextId && preloadedTrack.streamUrl) {
       return;
     }
 
@@ -887,7 +924,7 @@ async function preloadNextTrack() {
       img.src = coverUrl;
     }
 
-    preloadedTrack = {
+    const trackInfo = {
       id: nextId,
       title: nextTrack.title || 'Track',
       artist: artist,
@@ -898,13 +935,15 @@ async function preloadNextTrack() {
       track: nextTrack,
       streamUrl: null
     };
+    preloadedTrack = trackInfo;
+    const player = preloadPlayer;
 
     preloadPromise = (async () => {
       const data = await fetchTrackStream(nextId);
-      if (data && data.streamUrl && preloadedTrack && preloadedTrack.id === nextId) {
-        preloadedTrack.streamUrl = data.streamUrl;
-        preloadPlayer.src = data.streamUrl;
-        preloadPlayer.load(); // Buffers beginning of the next track!
+      if (data?.streamUrl && preloadedTrack === trackInfo && preloadPlayer === player) {
+        trackInfo.streamUrl = data.streamUrl;
+        player.src = data.streamUrl;
+        player.load();
       }
     })();
     await preloadPromise;
@@ -918,64 +957,65 @@ let crossfadeEnabled = localStorage.getItem('ym_crossfade_enabled') !== 'false';
 let crossfadeSec = parseInt(localStorage.getItem('ym_crossfade_sec') || '5', 10);
 if (isNaN(crossfadeSec) || crossfadeSec < 1 || crossfadeSec > 12) crossfadeSec = 5;
 
-let isCrossfading = false;
-let crossfadeInterval = null;
-let crossfadeTimer = null;
+let crossfade = null;
+
+function clearCrossfade() {
+  const transition = crossfade;
+  if (!transition) return null;
+  crossfade = null;
+  clearInterval(transition.interval);
+  clearTimeout(transition.timer);
+  return transition;
+}
 
 function resetCrossfadeState() {
-  if (crossfadeInterval) {
-    clearInterval(crossfadeInterval);
-    crossfadeInterval = null;
-  }
-  if (crossfadeTimer) {
-    clearTimeout(crossfadeTimer);
-    crossfadeTimer = null;
-  }
-  isCrossfading = false;
-  try {
-    playerA.volume = 1;
-    playerB.volume = 1;
-  } catch (e) {}
+  const transition = clearCrossfade();
+  if (!transition) return;
+  transition.incomingPlayer.pause();
+  transition.incomingPlayer.currentTime = 0;
+  transition.incomingPlayer.volume = 1;
+  transition.outgoingPlayer.volume = 1;
 }
 
 function checkAndTriggerCrossfade() {
-  if (!crossfadeEnabled || isCrossfading || !state.isPlaying) return;
-  if (!activePlayer || !activePlayer.duration || isNaN(activePlayer.duration)) return;
+  if (!crossfadeEnabled || crossfade || !state.isPlaying || state.queueMode === 'downloads') return;
+  if (!activePlayer || activePlayer.paused || !Number.isFinite(activePlayer.duration)) return;
   if (activePlayer.duration < (crossfadeSec * 1.8)) return;
 
   const remaining = activePlayer.duration - activePlayer.currentTime;
   if (remaining <= crossfadeSec && remaining > 0.4) {
-    if (preloadedTrack && preloadPlayer && preloadPlayer.src && preloadPlayer.readyState >= 2) {
+    const nextTrack = getNextTrack();
+    if (preloadedTrack?.streamUrl && preloadedTrack.id === String(nextTrack?.id) && preloadPlayer.readyState >= 2) {
       startCrossfade(remaining);
     }
   }
 }
 
 async function startCrossfade(durationSec) {
-  if (isCrossfading) return;
-  isCrossfading = true;
+  if (crossfade) return;
 
   const outgoingPlayer = activePlayer;
   const incomingPlayer = preloadPlayer;
-  const nextTrackInfo = preloadedTrack;
+  const transition = { outgoingPlayer, incomingPlayer, nextTrackInfo: preloadedTrack };
+  crossfade = transition;
 
   try {
     incomingPlayer.volume = 0;
     await incomingPlayer.play();
   } catch (e) {
-    console.warn("[Crossfade] Failed to start incoming player:", e);
-    resetCrossfadeState();
+    if (crossfade === transition) {
+      console.warn("[Crossfade] Failed to start incoming player:", e);
+      resetCrossfadeState();
+    }
     return;
   }
+  if (crossfade !== transition) return;
 
   const startTime = Date.now();
   const totalMs = Math.max(durationSec * 1000, 800);
 
-  crossfadeInterval = setInterval(() => {
-    if (!isCrossfading || outgoingPlayer !== activePlayer) {
-      clearInterval(crossfadeInterval);
-      return;
-    }
+  transition.interval = setInterval(() => {
+    if (crossfade !== transition) return;
     const elapsed = Date.now() - startTime;
     const progress = Math.min(Math.max(elapsed / totalMs, 0), 1);
 
@@ -983,24 +1023,17 @@ async function startCrossfade(durationSec) {
     incomingPlayer.volume = Math.min(progress, 1);
 
     if (progress >= 1) {
-      finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo);
+      finishCrossfade(transition);
     }
   }, 50);
 
-  crossfadeTimer = setTimeout(() => {
-    if (isCrossfading && outgoingPlayer === activePlayer) {
-      finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo);
-    }
-  }, totalMs + 200);
+  transition.timer = setTimeout(() => finishCrossfade(transition), totalMs + 200);
 }
 
-function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
-  if (crossfadeInterval) clearInterval(crossfadeInterval);
-  if (crossfadeTimer) clearTimeout(crossfadeTimer);
-  crossfadeInterval = null;
-  crossfadeTimer = null;
-
-  if (!isCrossfading) return;
+function finishCrossfade(transition) {
+  if (crossfade !== transition) return;
+  clearCrossfade();
+  const { outgoingPlayer, incomingPlayer, nextTrackInfo } = transition;
 
   // The outgoing player is silenced before its own 'ended' event can fire, so the
   // completion must be reported here. Without this, every crossfaded track looked
@@ -1023,13 +1056,11 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
   } catch (e) {}
 
   // Swap dual players
-  const temp = activePlayer;
-  activePlayer = preloadPlayer;
-  preloadPlayer = temp;
-
-  isCrossfading = false;
+  activePlayer = incomingPlayer;
+  preloadPlayer = outgoingPlayer;
   preloadedTrack = null;
   preloadPromise = null;
+  if (autoCacheOverLimit || cacheFilesToClear.size) refreshAudioCacheUsage();
 
   // Credit the played time of the outgoing track and report completion once.
   // recordListeningProgress() already accumulated time frame by frame, so only
@@ -1066,9 +1097,7 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
     }
   } else {
     if (state.isShuffle) {
-      state.queueIndex = (state.nextShuffleIndex !== undefined && state.nextShuffleIndex !== null)
-        ? state.nextShuffleIndex
-        : Math.floor(Math.random() * state.queue.length);
+      state.queueIndex = getShuffleIndex();
       state.nextShuffleIndex = null;
     } else {
       state.queueIndex++;
@@ -1077,13 +1106,14 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
   }
 
   const targetTrack = nextTrackInfo || state.queue[state.queueIndex];
+  state.isPlaying = true;
   if (targetTrack) {
     updateTrackUI(targetTrack);
   }
 
-  state.isPlaying = true;
+  cacheCurrentLikedTrack();
   updatePlayButtons();
-  setTimeout(preloadNextTrack, 600);
+  schedulePreload(playbackRequestId, 600);
 }
 
 let isNavigating = false;
@@ -1093,13 +1123,14 @@ async function playNext(isUserSkip = true) {
   isNavigating = true;
   setTimeout(() => isNavigating = false, 300);
   if (state.queue.length === 0) return;
+  const requestId = ++playbackRequestId;
   
   if (typeof recordListeningProgress === 'function') recordListeningProgress();
   lastAudioSampleTime = null;
   lastAudioCurrentTrackId = null;
 
   // Repeat means we are not really skipping — do not report a false skip to Rotor.
-  if (state.isRepeat) {
+  if (state.isRepeat && (state.queueMode !== 'downloads' || isCurrentDownloadInQueue())) {
     activePlayer.currentTime = 0;
     activePlayer.play();
     return;
@@ -1113,12 +1144,14 @@ async function playNext(isUserSkip = true) {
     state.queueIndex++;
     if (state.queueIndex >= state.queue.length) {
       await fetchMoreVibeTracks();
+      if (requestId !== playbackRequestId) return;
       if (state.queueIndex >= state.queue.length) {
         // Fallback: fetch a fresh batch directly so continuous playback never
         // falls back to track 0. Must be deduped too — this is exactly the
         // moment a naive concat() would loop the queue.
         try {
           const freshData = await YandexClient.getVibe(state.token, null, state.currentStation || 'user:onyourwave');
+          if (requestId !== playbackRequestId) return;
           const existingIds = new Set(state.queue.map(t => String(t.id)));
           const extra = dedupeVibeBatch(freshData && freshData.tracks, existingIds);
           if (extra.length > 0) {
@@ -1128,14 +1161,12 @@ async function playNext(isUserSkip = true) {
         } catch(e) {}
       }
     }
-    if (state.queueIndex < state.queue.length) {
+    if (requestId === playbackRequestId && state.queueIndex < state.queue.length) {
       playQueueTrack(state.queue[state.queueIndex]);
     }
   } else {
     if (state.isShuffle) {
-      state.queueIndex = (state.nextShuffleIndex !== undefined && state.nextShuffleIndex !== null)
-        ? state.nextShuffleIndex
-        : Math.floor(Math.random() * state.queue.length);
+      state.queueIndex = getShuffleIndex();
       state.nextShuffleIndex = null;
     } else {
       state.queueIndex++;
@@ -1152,7 +1183,8 @@ async function playPrev() {
   isNavigating = true;
   setTimeout(() => isNavigating = false, 300);
   if (state.queue.length === 0) return;
-  if (activePlayer.currentTime > 3) {
+  const removedDownload = state.queueMode === 'downloads' && !isCurrentDownloadInQueue();
+  if (activePlayer.currentTime > 3 && !removedDownload) {
     if (typeof recordListeningProgress === 'function') recordListeningProgress();
     lastAudioSampleTime = 0;
     activePlayer.currentTime = 0;
@@ -1163,7 +1195,7 @@ async function playPrev() {
   lastAudioSampleTime = null;
   lastAudioCurrentTrackId = null;
   
-  state.queueIndex--;
+  if (!removedDownload) state.queueIndex--;
   if (state.queueIndex < 0) state.queueIndex = state.queue.length - 1;
   const track = state.queue[state.queueIndex];
   playQueueTrack(track);
@@ -1203,91 +1235,178 @@ function playQueueTrack(track) {
   playTrack(track.id, track.title, artist, coverUrl, explicit, track.isLiberty, artistId, track);
 }
 
-async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId, rawTrack) {
+function schedulePreload(requestId, delay) {
+  setTimeout(() => {
+    if (requestId === playbackRequestId) preloadNextTrack();
+  }, delay);
+}
+
+function clearPreloadedTrack() {
+  preloadPlayer.pause();
+  if (preloadPlayer.hasAttribute('src')) {
+    preloadPlayer.removeAttribute('src');
+    preloadPlayer.load();
+  }
+  preloadedTrack = null;
+  preloadPromise = null;
+}
+
+function isActiveAudioPlaying() {
+  return !activePlayer.paused && !activePlayer.ended && !activePlayer.error &&
+    activePlayer.readyState >= activePlayer.HAVE_FUTURE_DATA;
+}
+
+async function playOnlineTrack(id, requestId) {
+  for (const refresh of [false, true]) {
+    try {
+      const stagedTrack = preloadedTrack;
+      if (!refresh && stagedTrack?.id === id) {
+        if (!stagedTrack.streamUrl && preloadPromise) await preloadPromise;
+        if (requestId !== playbackRequestId) return;
+        if (preloadedTrack === stagedTrack && stagedTrack.streamUrl) {
+          [activePlayer, preloadPlayer] = [preloadPlayer, activePlayer];
+          preloadedTrack = null;
+          preloadPromise = null;
+          await activePlayer.play();
+          return;
+        }
+      }
+
+      clearPreloadedTrack();
+      const data = await fetchTrackStream(id, refresh);
+      if (requestId !== playbackRequestId) return;
+      activePlayer.src = data.streamUrl;
+      await activePlayer.play();
+      return;
+    } catch (error) {
+      if (requestId !== playbackRequestId || isActiveAudioPlaying()) return;
+      if (refresh || error?.name === 'AbortError' || error?.name === 'NotAllowedError') throw error;
+      // The staged or cached URL may have gone stale. Request a fresh link once.
+    }
+  }
+}
+
+async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId, rawTrack, startPosition = 0) {
+  const requestId = ++playbackRequestId;
+  pendingOfflineSeek = null;
   clearNoisyAutoResume();
   resetCrossfadeState();
+  recordListeningProgress();
+  // Stop the previous source while the selected track is still loading.
+  activePlayer.pause();
+  if (activePlayer.hasAttribute('src')) {
+    activePlayer.removeAttribute('src');
+    activePlayer.load();
+  }
+  const offlineUrl = rawTrack?.offlineUrl;
+  if (autoCacheOverLimit || cacheFilesToClear.size) {
+    refreshAudioCacheUsage(getPlayerCacheFile({ src: offlineUrl }));
+  }
   const idStr = String(id);
   const trackInfo = { id: idStr, title, artist, cover, explicit, isLiberty, artistId, track: rawTrack };
-  updateTrackUI(trackInfo);
-  
-  // Set Loading State
   state.isPlaying = false;
+  updateTrackUI(trackInfo);
   updatePlayButtons();
 
-  if (rawTrack?.offlineUrl) {
-    preloadPlayer.pause();
-    preloadPlayer.removeAttribute('src');
-    preloadedTrack = null;
-    preloadPromise = null;
-    activePlayer.pause();
-    activePlayer.src = rawTrack.offlineUrl;
-    try {
-      await activePlayer.play();
-      state.isPlaying = true;
-      updatePlayButtons();
-      return;
-    } catch (e) {
-      console.error('Offline playback failed:', e);
-      showToast('Не удалось открыть загруженный файл', 'bi-exclamation-triangle');
-      return;
-    }
-  }
-  
-  // Check if this track was preloaded and ready in preloadPlayer
-  if (preloadedTrack && String(preloadedTrack.id) === idStr) {
-    try {
-      if (!preloadedTrack.streamUrl && preloadPromise) {
-        await preloadPromise;
-      }
-      
-      if (preloadPlayer.src && preloadedTrack.streamUrl) {
-        activePlayer.pause();
-        activePlayer.currentTime = 0;
-        activePlayer.removeAttribute('src');
-        
-        const temp = activePlayer;
-        activePlayer = preloadPlayer;
-        preloadPlayer = temp;
-        
-        preloadedTrack = null;
-        preloadPromise = null;
-        
-        await activePlayer.play();
-        state.isPlaying = true;
-        updatePlayButtons();
-        
-        setTimeout(preloadNextTrack, 500);
-        return;
-      }
-    } catch(e) {
-      console.warn("Preloaded switch fallback:", e);
-    }
-  }
-  
-  // Direct load fallback
   try {
-    preloadPlayer.pause();
-    preloadPlayer.removeAttribute('src');
-    preloadedTrack = null;
-    preloadPromise = null;
-    
-    const data = await fetchTrackStream(idStr);
-    if (!data || !data.streamUrl) {
-      showToast('Ошибка воспроизведения: нет ссылки на поток', 'bi-exclamation-circle');
+    if (offlineUrl) {
+      clearPreloadedTrack();
+      activePlayer.src = offlineUrl;
+      if (startPosition > 0) {
+        pendingOfflineSeek = { track: trackInfo, position: startPosition };
+        activePlayer.currentTime = startPosition;
+      }
+      await activePlayer.play();
+    } else {
+      await playOnlineTrack(idStr, requestId);
+    }
+  } catch (error) {
+    if (requestId !== playbackRequestId || error?.name === 'AbortError' || isActiveAudioPlaying()) return;
+    if (error?.name === 'NotAllowedError') {
+      showToast('Нажмите кнопку воспроизведения, чтобы запустить трек', 'bi-play-fill', 'warn');
       return;
     }
-    
-    activePlayer.src = data.streamUrl;
-    await activePlayer.play();
-    state.isPlaying = true;
-    updatePlayButtons();
-    
-    setTimeout(preloadNextTrack, 500);
-  } catch (e) {
-    console.error("Play error:", e);
-    showToast('Сетевая ошибка при загрузке трека', 'bi-wifi-off');
-    if (state.queueMode === 'vibe' || state.queue.length > 1) { setTimeout(() => { if (!state.isPlaying) playNext(); }, 1400); }
+
+    if (!activePlayer.paused) {
+      activePlayer.pause();
+    } else if (state.isPlaying) {
+      updatePausedPlayback();
+    }
+    const mediaError = activePlayer.error?.code || 0;
+    ylogError('PLAYBACK', `track=${idStr} source=${offlineUrl ? 'offline' : 'stream'} error=${error?.name || 'Error'} mediaError=${mediaError}`);
+    if (offlineUrl) {
+      showToast('Не удалось открыть загруженный файл', 'bi-exclamation-triangle');
+    } else {
+      showToast('Не удалось воспроизвести трек', 'bi-exclamation-circle');
+    }
+    if (!offlineUrl && (state.queueMode === 'vibe' || state.queue.length > 1)) {
+      setTimeout(() => {
+        if (requestId === playbackRequestId && !state.isPlaying && activePlayer.paused) playNext();
+      }, 1400);
+    }
+    return;
   }
+
+  if (requestId !== playbackRequestId || activePlayer.paused) return;
+  state.isPlaying = true;
+  updatePlayButtons();
+  if (!offlineUrl) schedulePreload(requestId, 500);
+}
+
+function pausePlayback() {
+  ++playbackRequestId;
+  resetCrossfadeState();
+  if (!activePlayer.paused) {
+    activePlayer.pause();
+  } else if (state.isPlaying) {
+    updatePausedPlayback();
+  }
+}
+
+function resumePlayback() {
+  const track = state.currentTrack;
+  if (!track) return;
+  if (state.queueMode === 'downloads' && track.track?.offlineFileName &&
+      Array.isArray(state.queue) && !isCurrentDownloadInQueue()) {
+    if (state.queue.length) return playNext();
+    showToast('Загруженный файл удалён', 'bi-exclamation-triangle');
+    return;
+  }
+  const player = activePlayer;
+  const requestId = playbackRequestId;
+  const offlineUrl = track.track?.offlineUrl || (isOfflineAudioUrl(player.src) ? player.src : '');
+  const target = pendingOfflineSeek?.track === track ? pendingOfflineSeek.position : null;
+  const reopen = () => playTrack(track.id, track.title, track.artist, track.cover, track.explicit,
+    track.isLiberty, track.artistId, offlineUrl ? { ...track.track, offlineUrl } : track.track,
+    offlineUrl && !player.ended ? (target ?? player.currentTime) : 0);
+
+  if (player.error || !player.hasAttribute('src') ||
+      (offlineUrl && target !== null && !player.seeking && Math.abs(player.currentTime - target) > 0.5)) {
+    return reopen();
+  }
+  return player.play().catch(error => {
+    if (requestId !== playbackRequestId || player !== activePlayer || error?.name === 'AbortError') return;
+    if (offlineUrl && player.error) return reopen();
+    console.warn('Could not resume playback:', error);
+  });
+}
+
+function isOfflineAudioUrl(url) {
+  return Boolean(url?.startsWith('https://offline.local/'));
+}
+
+function seekActivePlayer(seconds) {
+  if (!Number.isFinite(seconds) || !Number.isFinite(activePlayer?.duration) || activePlayer.duration <= 0) {
+    return null;
+  }
+  resetCrossfadeState();
+  const position = Math.min(Math.max(seconds, 0), activePlayer.duration);
+  if (isOfflineAudioUrl(activePlayer.src)) {
+    pendingOfflineSeek = { track: state.currentTrack, position };
+  }
+  activePlayer.currentTime = position;
+  lastAudioSampleTime = position;
+  return position;
 }
 
 // --- Android / Web MediaSession (Notification Mini Player & Lockscreen) ---
@@ -1296,11 +1415,11 @@ function setupMediaSession() {
   try {
     navigator.mediaSession.setActionHandler('play', () => {
       clearNoisyAutoResume();
-      activePlayer.play();
+      resumePlayback();
     });
     navigator.mediaSession.setActionHandler('pause', () => {
       clearNoisyAutoResume();
-      activePlayer.pause();
+      pausePlayback();
     });
     navigator.mediaSession.setActionHandler('previoustrack', () => {
       playPrev();
@@ -1309,28 +1428,33 @@ function setupMediaSession() {
       playNext();
     });
     navigator.mediaSession.setActionHandler('seekto', (details) => {
-      if (details.seekTime !== undefined && activePlayer.duration) {
-        activePlayer.currentTime = details.seekTime;
+      if (seekActivePlayer(details.seekTime) !== null) {
         updateMediaSessionPosition();
       }
     });
     navigator.mediaSession.setActionHandler('seekforward', (details) => {
       const skip = details.seekOffset || 10;
-      activePlayer.currentTime = Math.min((activePlayer.currentTime || 0) + skip, activePlayer.duration || 0);
-      updateMediaSessionPosition();
+      if (seekActivePlayer((activePlayer.currentTime || 0) + skip) !== null) updateMediaSessionPosition();
     });
     navigator.mediaSession.setActionHandler('seekbackward', (details) => {
       const skip = details.seekOffset || 10;
-      activePlayer.currentTime = Math.max((activePlayer.currentTime || 0) - skip, 0);
-      updateMediaSessionPosition();
+      if (seekActivePlayer((activePlayer.currentTime || 0) - skip) !== null) updateMediaSessionPosition();
     });
   } catch (e) {
     console.warn("MediaSession action handler error:", e);
   }
 }
 
+function getNativeLikeAction() {
+  const track = state.currentTrack;
+  if (!state.token || !state.likesLoaded || !track?.id) return '';
+  const id = String(track.id);
+  return `${state.likedTrackIds.has(id) ? 'unlike' : 'like'}:${id}`;
+}
+
 function syncNativeMedia(title, artist, isPlaying, positionMs, durationMs, coverUrl) {
-  if (window.AndroidBridge && typeof window.AndroidBridge.updateMedia === 'function') {
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.updateMedia === 'function') {
     try {
       const curTitle = title || state.currentTrack?.title || 'YM Liberty';
       const curArtist = artist || state.currentTrack?.artist || 'Музыка';
@@ -1353,7 +1477,11 @@ function syncNativeMedia(title, artist, isPlaying, positionMs, durationMs, cover
       if (cover.includes('%%')) cover = cover.replace('%%', '400x400');
       if (!cover.startsWith('http') && cover && cover !== PLACEHOLDER_COVER) cover = `https://${cover}`;
 
-      window.AndroidBridge.updateMedia(curTitle, curArtist, playing, posMs, durMs, cover);
+      if (typeof bridge.updateMediaWithLike === 'function') {
+        bridge.updateMediaWithLike(curTitle, curArtist, playing, posMs, durMs, cover, getNativeLikeAction());
+      } else {
+        bridge.updateMedia(curTitle, curArtist, playing, posMs, durMs, cover);
+      }
     } catch (e) {
       console.warn("AndroidBridge updateMedia error:", e);
     }
@@ -1367,16 +1495,10 @@ window.handleMediaAction = function(action) {
     handlePlayToggle();
   } else if (action === 'play') {
     clearNoisyAutoResume();
-    if (!state.isPlaying) handlePlayToggle();
+    if (!state.isPlaying && !crossfade) resumePlayback();
   } else if (action === 'pause') {
     clearNoisyAutoResume();
-    try {
-      activePlayer.pause();
-      playerA.pause();
-      playerB.pause();
-    } catch(e) {}
-    state.isPlaying = false;
-    updatePlayButtons();
+    pausePlayback();
   } else if (action === 'noisy') {
     autoPausedTrackId = state.isPlaying && state.currentTrack ? String(state.currentTrack.id) : null;
     if (!autoPausedTrackId) return;
@@ -1384,20 +1506,15 @@ window.handleMediaAction = function(action) {
     if (Number.isFinite(position)) {
       try { savePlaybackState(true); } catch (_) {}
     }
-    activePlayer.pause();
-    playerA.pause();
-    playerB.pause();
-    state.isPlaying = false;
-    updatePlayButtons();
+    pausePlayback();
   } else if (action === 'output_connected') {
     const resumeId = autoPausedTrackId;
     clearNoisyAutoResume();
     if (!resumeId || !state.currentTrack || String(state.currentTrack.id) !== resumeId) return;
-    activePlayer.play().then(() => {
-      if (!state.currentTrack || String(state.currentTrack.id) !== resumeId) {
-        activePlayer.pause();
-        return;
-      }
+    const requestId = playbackRequestId;
+    const player = activePlayer;
+    player.play().then(() => {
+      if (requestId !== playbackRequestId || activePlayer !== player || player.paused) return;
       state.isPlaying = true;
       updatePlayButtons();
     }).catch((error) => console.warn('Headphone reconnect resume blocked:', error));
@@ -1407,15 +1524,16 @@ window.handleMediaAction = function(action) {
   } else if (action === 'prev') {
     clearNoisyAutoResume();
     playPrev();
+  } else if (action && action === getNativeLikeAction()) {
+    return toggleCurrentTrackLike();
   }
 };
 
 window.handleMediaSeek = function(posMs) {
   console.log("Native media seek to:", posMs);
-  const sec = posMs / 1000;
-  if (activePlayer && activePlayer.duration && !isNaN(activePlayer.duration)) {
-    activePlayer.currentTime = Math.min(Math.max(sec, 0), activePlayer.duration);
-    const percent = (activePlayer.currentTime / activePlayer.duration) * 100;
+  const position = seekActivePlayer(posMs / 1000);
+  if (position !== null) {
+    const percent = (position / activePlayer.duration) * 100;
     if (dom.progressSlider) {
       dom.progressSlider.value = percent;
       setSliderProgress(percent);
@@ -1424,7 +1542,7 @@ window.handleMediaSeek = function(posMs) {
       dom.miniProgress.style.width = `${percent}%`;
     }
     if (dom.timeCurrent) {
-      dom.timeCurrent.textContent = formatTime(activePlayer.currentTime);
+      dom.timeCurrent.textContent = formatTime(position);
     }
     updateMediaSessionPosition();
     savePlaybackState();
@@ -1542,13 +1660,14 @@ function slimQueueEntry(t) {
     version: t.version || '',
     artists: typeof t.artists === 'string'
       ? t.artists
-      : (Array.isArray(t.artists) ? t.artists.map(a => (a && a.name) || a).join(', ') : ''),
+      : (Array.isArray(t.artists) ? t.artists.map(a => (a && a.name) || a).join(', ') : (t.artist || '')),
     durationMs: t.durationMs || 0,
     coverUri: t.coverUri || t.cover || '',
     explicit: !!t.explicit,
     isLiberty: !!t.isLiberty,
     albumId: t.albumId || t.albums?.[0]?.id || 0,
-    artistId: t.artistId || t.artists?.[0]?.id || null
+    artistId: t.artistId || t.artists?.[0]?.id || null,
+    offlineFileName: t.offlineFileName || t.track?.offlineFileName || undefined
   };
 }
 
@@ -1588,7 +1707,7 @@ function savePlaybackState(force = false) {
         duration: activePlayer ? (activePlayer.duration || 0) : 0,
         queue: [],
         queueIndex: 0,
-        queueMode: 'library',
+        queueMode: state.queueMode === 'downloads' ? 'downloads' : 'library',
         currentStation: state.currentStation || 'user:onyourwave',
         playbackContext: state.playbackContext || null,
         vibeMood: localStorage.getItem('ym_active_vibe_mood') || null,
@@ -1611,8 +1730,27 @@ function restorePlaybackState() {
     const session = JSON.parse(raw);
     if (!session || !session.track || !session.track.id) return;
 
-    state.queue = session.queue || [];
-    state.queueIndex = session.queueIndex || 0;
+    let restoredDownload = null;
+    let queue = session.queue || [];
+    let queueIndex = session.queueIndex || 0;
+    let savedTime = session.currentTime || 0;
+    let duration = session.duration || 0;
+    if (session.queueMode === 'downloads') {
+      queue = getDownloadedQueue();
+      if (!queue.length) return;
+      const fileName = session.track.offlineFileName;
+      const savedIndex = queue.findIndex(track => fileName ? track.offlineFileName === fileName
+        : track.id === String(session.track.id));
+      queueIndex = savedIndex >= 0 ? savedIndex : Math.max(0, Math.min(queueIndex, queue.length - 1));
+      restoredDownload = queue[queueIndex];
+      if (savedIndex < 0) {
+        savedTime = 0;
+        duration = 0;
+      }
+    }
+
+    state.queue = queue;
+    state.queueIndex = queueIndex;
     state.queueMode = session.queueMode || 'library';
     state.currentStation = session.currentStation || 'user:onyourwave';
     // Restore Rotor batch attribution so feedback is not silently dropped after
@@ -1642,12 +1780,23 @@ function restorePlaybackState() {
     }
 
     state.isPlaying = false;
-    const track = session.track;
-    updateTrackUI(track);
+    const savedTrack = restoredDownload || session.track;
+    const track = {
+      ...savedTrack,
+      artist: savedTrack.artist || savedTrack.artists || '',
+      cover: savedTrack.cover || savedTrack.coverUri || PLACEHOLDER_COVER,
+      track: restoredDownload
+    };
+    if (restoredDownload) {
+      activePlayer.src = restoredDownload.offlineUrl;
+      if (savedTime > 0) {
+        pendingOfflineSeek = { track, position: savedTime };
+        activePlayer.currentTime = savedTime;
+      }
+    }
+    updateTrackUI(track, false);
     updatePlayButtons();
 
-    const savedTime = session.currentTime || 0;
-    const duration = session.duration || 0;
     if (duration > 0 && dom.timeTotal) {
       dom.timeTotal.textContent = formatTime(duration);
     }
@@ -1662,15 +1811,17 @@ function restorePlaybackState() {
       dom.miniProgress.style.width = `${(savedTime / duration) * 100}%`;
     }
 
-    // Pre-stage stream URL into activePlayer without autoplaying
+    if (restoredDownload) return;
+    // Restore only if the user has not selected something else in the meantime.
+    const requestId = playbackRequestId;
     fetchTrackStream(track.id).then(data => {
-      if (data && data.streamUrl) {
+      if (requestId === playbackRequestId && data?.streamUrl) {
         activePlayer.src = data.streamUrl;
         activePlayer.currentTime = savedTime;
       }
     }).catch(() => {});
 
-    setTimeout(preloadNextTrack, 1000);
+    schedulePreload(requestId, 1000);
   } catch (e) {
     console.warn("Could not restore playback session:", e);
   }
@@ -1682,7 +1833,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') savePlaybackState(true);
 });
 
-function updateTrackUI(trackInfo) {
+function updateTrackUI(trackInfo, persist = true) {
   state.currentTrack = trackInfo;
   
   const badgeHtml = trackInfo.isLiberty ? `<span class="liberty-badge"><i class="bi bi-gem"></i></span>` : (trackInfo.explicit ? `<span class="explicit-badge">E</span>` : '');
@@ -1705,6 +1856,7 @@ function updateTrackUI(trackInfo) {
   }
   
   // Instantly reset progress bar
+  state.isDraggingSlider = false;
   if (dom.progressSlider) {
     dom.progressSlider.value = 0;
     setSliderProgress(0);
@@ -1737,84 +1889,92 @@ function updateTrackUI(trackInfo) {
   
   dom.miniPlayer.classList.remove('hidden');
   
-  // Update like button
-  const isLiked = state.likedTrackIds && state.likedTrackIds.has(String(trackInfo.id));
-  const heartIcon = dom.btnLike.querySelector('i');
-  if (isLiked) {
-    heartIcon.className = 'bi bi-heart-fill text-danger';
-    heartIcon.style.color = '#ff3333';
-  } else {
-    heartIcon.className = 'bi bi-heart';
-    heartIcon.style.color = 'inherit';
-  }
+  updateLikeButton();
 
   // Update MediaSession notification & save state
   updateMediaSession(trackInfo);
   updatePlaybackContextHeader();
-  savePlaybackState();
+  if (persist) savePlaybackState();
 
   // Fetch this track's lyrics and decide whether the button may be shown.
   // Fire-and-forget: a slow or missing response must never delay the UI.
   if (typeof loadLyricsForCurrentTrack === 'function') loadLyricsForCurrentTrack();
 }
 
-// Like Button Logic
-dom.btnLike = document.getElementById('btn-like');
-if (dom.btnLike) {
-  dom.btnLike.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    if (!state.currentTrack || !state.currentTrack.id || !state.token) return;
-    
-    const trackId = String(state.currentTrack.id);
-    const isLiked = state.likedTrackIds ? state.likedTrackIds.has(trackId) : false;
-    const action = isLiked ? 'unlike' : 'like';
-    
-    // Optimistic UI update
-    const heartIcon = dom.btnLike.querySelector('i');
-    if (isLiked) {
-      state.likedTrackIds.delete(trackId);
-      heartIcon.className = 'bi bi-heart';
-      heartIcon.style.color = 'inherit';
-      state.tracks = state.tracks.filter(t => String(t.id) !== trackId);
-      renderTracks();
-    } else {
-      state.likedTrackIds.add(trackId);
-      heartIcon.className = 'bi bi-heart-fill text-danger';
-      heartIcon.style.color = '#ff3333';
-      // inject to library
-      state.tracks.unshift({
-        id: trackId,
-        title: state.currentTrack.title,
-        artists: state.currentTrack.artist,
-        coverUri: state.currentTrack.cover || PLACEHOLDER_COVER,
-        explicit: state.currentTrack.explicit,
-        isLiberty: state.currentTrack.isLiberty,
-        artistId: state.currentTrack.artistId,
-        track: state.currentTrack.track || state.currentTrack
-      });
-      renderTracks();
-    }
-    
-    try {
-      const res = await YandexClient.like(trackId, action, state.token);
-      if (res && res.success === false) {
-        throw new Error('Like rejected by API');
-      }
-    } catch (e) {
-      console.error('Like failed', e);
-      // Revert on failure
-      if (isLiked) {
-        state.likedTrackIds.add(trackId);
-        heartIcon.className = 'bi bi-heart-fill text-danger';
-        heartIcon.style.color = '#ff3333';
-      } else {
-        state.likedTrackIds.delete(trackId);
-        heartIcon.className = 'bi bi-heart';
-        heartIcon.style.color = 'inherit';
-      }
-    }
-  });
+const pendingTrackLikes = new Map();
+
+function updateLikeButton() {
+  const icon = dom.btnLike?.querySelector('i');
+  if (!icon) return;
+  const liked = state.likedTrackIds.has(String(state.currentTrack?.id));
+  icon.className = liked ? 'bi bi-heart-fill text-danger' : 'bi bi-heart';
+  icon.style.color = liked ? '#ff3333' : 'inherit';
 }
+
+async function toggleTrackLike(entry) {
+  const id = String(entry.id);
+  if (!state.token || pendingTrackLikes.has(id)) return;
+
+  const wasLiked = state.likedTrackIds.has(id);
+  const originalIndex = state.tracks.findIndex(track => String(track.id) === id);
+  const originalTrack = state.tracks[originalIndex] || entry;
+  const pending = { playedTrack: null };
+  pendingTrackLikes.set(id, pending);
+  if (String(state.currentTrack?.id) === id && isActiveAudioPlaying()) {
+    pending.playedTrack = state.currentTrack;
+  }
+
+  const applyLike = liked => {
+    if (liked) {
+      state.likedTrackIds.add(id);
+      if (!state.tracks.some(track => String(track.id) === id)) {
+        state.tracks.splice(Math.max(originalIndex, 0), 0, originalTrack);
+      }
+    } else {
+      state.likedTrackIds.delete(id);
+      state.tracks = state.tracks.filter(track => String(track.id) !== id);
+    }
+    if (String(state.currentTrack?.id) === id) {
+      updateLikeButton();
+      syncNativeMedia();
+    }
+    renderTracks();
+  };
+
+  try {
+    applyLike(!wasLiked);
+    const result = await YandexClient.like(id, wasLiked ? 'unlike' : 'like', state.token);
+    if (result?.success === false) throw new Error('Like rejected by API');
+  } catch (error) {
+    applyLike(wasLiked);
+    throw error;
+  } finally {
+    pendingTrackLikes.delete(id);
+  }
+
+  if (!wasLiked && pending.playedTrack) queueLikedTrackForCache(pending.playedTrack);
+}
+
+async function toggleCurrentTrackLike() {
+  const track = state.currentTrack;
+  if (!track?.id) return;
+  try {
+    await toggleTrackLike({
+      ...track,
+      artists: track.artist,
+      coverUri: track.cover || PLACEHOLDER_COVER,
+      track: track.track || track
+    });
+  } catch (error) {
+    console.error('Like failed', error);
+  }
+}
+
+dom.btnLike = document.getElementById('btn-like');
+dom.btnLike?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleCurrentTrackLike();
+});
 
 // True only when the plain Wave station owns the player. Must stay in step
 // with the guard in startVibe(): that function decides whether a click toggles
@@ -1845,9 +2005,23 @@ function updatePlayButtons() {
   }
 
 // Audio Events for Both Dual Players
+function updatePausedPlayback() {
+  recordListeningProgress();
+  lastAudioSampleTime = null;
+  state.isPlaying = false;
+  updatePlayButtons();
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+  savePlaybackState(true);
+  syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, false, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
+  scheduleAccountStatsSync();
+}
+
 function bindAudioPlayerEvents(player) {
+  player.addEventListener('playing', () => {
+    if (player === activePlayer) cacheCurrentLikedTrack();
+  });
   player.addEventListener('play', (e) => {
-    if (e.target !== activePlayer) return;
+    if (e.target !== activePlayer || player.paused) return;
     state.isPlaying = true;
       if (window.AndroidBridge && typeof window.AndroidBridge.requestNotificationPermission === 'function') {
         window.AndroidBridge.requestNotificationPermission();
@@ -1861,15 +2035,15 @@ function bindAudioPlayerEvents(player) {
     if (typeof applyEqualizerSettings === 'function') applyEqualizerSettings();
   });
   player.addEventListener('pause', (e) => {
-    if (e.target !== activePlayer) return;
-    if (typeof recordListeningProgress === 'function') recordListeningProgress();
-    lastAudioSampleTime = null;
-    state.isPlaying = false;
-    updatePlayButtons();
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-    savePlaybackState(true);
-    syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, false, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
-    if (typeof scheduleAccountStatsSync === 'function') scheduleAccountStatsSync();
+    if (e.target !== activePlayer || !player.paused || (crossfade && player.ended)) return;
+    resetCrossfadeState();
+    updatePausedPlayback();
+  });
+  player.addEventListener('seeked', () => {
+    if (player === activePlayer && !player.error && pendingOfflineSeek?.track === state.currentTrack &&
+        Math.abs(player.currentTime - pendingOfflineSeek.position) <= 0.5) {
+      pendingOfflineSeek = null;
+    }
   });
   player.addEventListener('timeupdate', (e) => {
     if (e.target !== activePlayer) return;
@@ -1881,8 +2055,7 @@ function bindAudioPlayerEvents(player) {
     syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, state.isPlaying, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
   });
   player.addEventListener('ended', (e) => {
-    if (e.target !== activePlayer) return;
-    if (isCrossfading) return; // Crossfade transition is in progress
+    if (e.target !== activePlayer || !player.ended || crossfade) return;
     const dur = activePlayer.duration || activePlayer.currentTime;
     if (dur && lastAudioSampleTime !== null && dur > lastAudioSampleTime) {
       const rem = dur - lastAudioSampleTime;
@@ -1928,8 +2101,9 @@ function setSliderProgress(percent) {
   dom.progressSlider.style.setProperty('--progress', clamped + '%');
 }
 
-function updateProgress() {
-  if (state.isPlaying && activePlayer && activePlayer.duration && !isNaN(activePlayer.duration)) {
+let lastMediaPositionFrame = -Infinity;
+function updateProgress(frameTime) {
+  if (state.isPlaying && activePlayer && Number.isFinite(activePlayer.duration) && activePlayer.duration > 0) {
     checkAndTriggerCrossfade();
     const current = activePlayer.currentTime || 0;
     const duration = activePlayer.duration;
@@ -1942,14 +2116,17 @@ function updateProgress() {
     if (dom.miniProgress) {
       dom.miniProgress.style.width = `${percent}%`;
     }
-    if (dom.timeCurrent) {
+    if (dom.timeCurrent && !state.isDraggingSlider) {
       dom.timeCurrent.textContent = formatTime(current);
     }
     if (dom.timeTotal && dom.timeTotal.textContent === "0:00") {
       dom.timeTotal.textContent = formatTime(duration);
     }
     if (typeof recordListeningProgress === 'function') recordListeningProgress();
-    updateMediaSessionPosition();
+    if (frameTime - lastMediaPositionFrame >= 250) {
+      lastMediaPositionFrame = frameTime;
+      updateMediaSessionPosition();
+    }
     // No-ops unless the lyrics panel is open, so the rAF cost is one branch.
     if (typeof updateLyricsHighlight === 'function') updateLyricsHighlight();
 
@@ -1982,11 +2159,13 @@ if (dom.progressSlider) {
   dom.progressSlider.addEventListener('change', (e) => {
     state.isDraggingSlider = false;
     const duration = activePlayer?.duration;
-    if (duration && !isNaN(duration)) {
-      activePlayer.currentTime = (e.target.value / 100) * duration;
-      lastAudioSampleTime = activePlayer.currentTime;
-      syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, state.isPlaying, (activePlayer.currentTime || 0) * 1000, duration * 1000, state.currentTrack?.cover);
+    const position = seekActivePlayer((e.target.value / 100) * duration);
+    if (position !== null) {
+      syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, state.isPlaying, position * 1000, duration * 1000, state.currentTrack?.cover);
     }
+  });
+  dom.progressSlider.addEventListener('pointercancel', () => {
+    state.isDraggingSlider = false;
   });
 }
 
@@ -2083,20 +2262,20 @@ function vibeBatchForTrack(trackId) {
 
 async function startVibe() {
   if (state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave') && state.queue.length > 0 && state.queueIndex < state.queue.length) {
-    // If already in standard Vibe mode, just toggle play/pause
-    if (state.isPlaying) return activePlayer.pause();
-    return activePlayer.play();
+    return handlePlayToggle();
   }
   
   // Otherwise, stop current track and start a fresh Vibe session
-  activePlayer.pause();
+  pausePlayback();
+  const requestId = playbackRequestId;
   state.currentStation = 'user:onyourwave';
   updatePlaybackContextHeader('ИГРАЕТ ИЗ ВОЛНЫ', 'Моя Волна');
   dom.vibePlayBtn.innerHTML = '<i class="bi bi-hourglass-split"></i>';
   
   try {
     let data = await YandexClient.getVibe(state.token, null, 'user:onyourwave');
-    
+    if (requestId !== playbackRequestId) return;
+
     if (data.shadowbanned) {
       showToast('Яндекс ограничил аккаунт. Попробуйте сменить станцию', 'bi-exclamation-triangle');
       dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
@@ -2128,6 +2307,7 @@ async function startVibe() {
       dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
     }
   } catch (e) {
+    if (requestId !== playbackRequestId) return;
     console.error("Vibe start error", e);
     showToast('Ошибка загрузки Волны', 'bi-exclamation-circle');
     dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
@@ -2135,19 +2315,19 @@ async function startVibe() {
 }
 
 async function fetchMoreVibeTracks() {
-  if (state.isFetchingVibe) return;
-  state.isFetchingVibe = true;
-  // Captured before the awaits: if the user switches the mood while this
-  // refill is in flight, state.moodRequestSeq moves on and every track below
-  // belongs to the previous mood. Appending them would undo the switch.
-  const requestSeq = state.moodRequestSeq;
+  if (state.queueMode !== 'vibe') return;
+  const station = state.currentStation || 'user:onyourwave';
+  const request = { queue: state.queue, station, mood: state.moodRequestSeq };
+  const isCurrent = pending => pending?.queue === state.queue && state.queueMode === 'vibe' &&
+    pending.station === (state.currentStation || 'user:onyourwave') && pending.mood === state.moodRequestSeq;
+  if (isCurrent(state.isFetchingVibe)) return;
+  state.isFetchingVibe = request;
   try {
-    const station = state.currentStation || 'user:onyourwave';
     // Use the track that actually played/is playing (registered with Rotor feedback)
     const currentTr = state.currentTrack || state.queue[state.queueIndex];
     const trackForQueue = currentTr ? currentTr.id : null;
     let data = await YandexClient.getVibe(state.token, trackForQueue, station);
-    if (requestSeq !== state.moodRequestSeq) return;
+    if (!isCurrent(request)) return;
 
     const existingIds = new Set(state.queue.map(t => String(t.id)));
     let freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
@@ -2155,7 +2335,7 @@ async function fetchMoreVibeTracks() {
     // If Rotor returned duplicates, request fresh recommendation batch without queue
     if (freshTracks.length === 0) {
       data = await YandexClient.getVibe(state.token, null, station);
-      if (requestSeq !== state.moodRequestSeq) return;
+      if (!isCurrent(request)) return;
       freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
     }
 
@@ -2163,7 +2343,7 @@ async function fetchMoreVibeTracks() {
     if (freshTracks.length === 0) {
       const anchor = state.queue[Math.max(0, state.queueIndex - 5)];
       data = await YandexClient.getVibe(state.token, anchor ? anchor.id : null, station);
-      if (requestSeq !== state.moodRequestSeq) return;
+      if (!isCurrent(request)) return;
       freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
     }
 
@@ -2182,7 +2362,7 @@ async function fetchMoreVibeTracks() {
   } catch(e) {
     console.error("Failed to fetch more vibe tracks", e);
   } finally {
-    state.isFetchingVibe = false;
+    if (state.isFetchingVibe === request) state.isFetchingVibe = false;
   }
 }
 
@@ -2209,8 +2389,11 @@ async function startTrackVibe(seedTrack) {
     && String(state.currentTrack.id) === trackId;
 
   if (!seedIsLive) {
-    activePlayer.pause();
+    pausePlayback();
+  } else {
+    ++playbackRequestId;
   }
+  const requestId = playbackRequestId;
   state.queueMode = 'vibe';
   state.currentStation = 'track:' + trackId;
   updatePlaybackContextHeader('ВОЛНА ПО ТРЕКУ', trackTitle);
@@ -2218,6 +2401,7 @@ async function startTrackVibe(seedTrack) {
 
   try {
     const data = await YandexClient.getVibe(state.token, null, state.currentStation);
+    if (requestId !== playbackRequestId) return;
     if (data.shadowbanned) {
       showToast('Яндекс вернул пустую Волну');
     }
@@ -2261,6 +2445,7 @@ async function startTrackVibe(seedTrack) {
       playQueueTrack(initialTrack);
     }
   } catch (err) {
+    if (requestId !== playbackRequestId) return;
     console.error('Error starting track wave:', err);
     showToast('Ошибка запуска Волны по треку');
     state.queue = [seedTrack];
@@ -2274,10 +2459,10 @@ function handlePlayToggle(e) {
   if (e && e.stopPropagation) e.stopPropagation();
   if (!state.currentTrack) return;
   clearNoisyAutoResume();
-  if (state.isPlaying) {
-    activePlayer.pause();
+  if (crossfade || (!activePlayer.paused && !activePlayer.error)) {
+    pausePlayback();
   } else {
-    activePlayer.play();
+    return resumePlayback();
   }
 }
 
@@ -2331,10 +2516,12 @@ if (btnRepeat) btnRepeat.addEventListener('click', () => {
 const searchInput = document.getElementById('search-input');
 const searchResults = document.getElementById('search-results');
 let searchTimeout;
+let searchRequestId = 0;
 
 if (searchInput) {
   searchInput.addEventListener('input', (e) => {
     clearTimeout(searchTimeout);
+    const requestId = ++searchRequestId;
     const query = e.target.value.trim();
     if (!query) {
       searchResults.innerHTML = '';
@@ -2344,7 +2531,7 @@ if (searchInput) {
     searchTimeout = setTimeout(async () => {
       try {
         const data = await YandexClient.search(query, state.token);
-        renderSearchResults(data);
+        if (requestId === searchRequestId) renderSearchResults(data);
       } catch (err) {}
     }, 500);
   });
@@ -3085,9 +3272,8 @@ dom.colorBtns.forEach(btn => {
 // --- Init ---
 dom.fullPlayer.classList.add('translateY-100');
 
-// Setup System Media Controls & Restore Last Session
+// Setup System Media Controls
 setupMediaSession();
-restorePlaybackState();
 
 // Auto Login
 if (state.token) {
@@ -3175,29 +3361,65 @@ function renderDownloadedTracks() {
   });
 }
 
+function getDownloadedQueue() {
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.getDownloadedTrackUrl !== 'function') return [];
+  return getDownloadedTrackRegistry().flatMap(track => {
+    if (!track?.id || !track.fileName || cacheFilesToClear.has(track.fileName)) return [];
+    try {
+      const offlineUrl = bridge.getDownloadedTrackUrl(track.fileName);
+      if (!offlineUrl) return [];
+      return [{
+        id: String(track.id), title: track.title, artists: track.artist || '', offlineUrl,
+        offlineFileName: track.fileName, coverUri: track.coverUri || PLACEHOLDER_COVER,
+        explicit: false, isLiberty: false
+      }];
+    } catch (_) {
+      return [];
+    }
+  });
+}
+
+function isCurrentDownloadInQueue() {
+  const fileName = state.currentTrack?.track?.offlineFileName;
+  return Boolean(fileName && state.queue[state.queueIndex]?.offlineFileName === fileName);
+}
+
+function removeUnavailableDownloads(files) {
+  if (state.queueMode !== 'downloads') return;
+  const isMissing = track => files.has(track?.offlineFileName);
+  if (!state.queue.some(isMissing)) return;
+  const index = state.queueIndex;
+  const removedBefore = state.queue.slice(0, Math.max(0, index)).filter(isMissing).length;
+  state.queueIndex = index - removedBefore - Number(isMissing(state.queue[index]));
+  state.nextShuffleIndex = null;
+  state.queue = state.queue.filter(track => !isMissing(track));
+}
+
 function playDownloadedTrack(trackId, fileName) {
   const bridge = window.AndroidBridge;
   if (!bridge || typeof bridge.getDownloadedTrackUrl !== 'function') {
     showToast('\u041e\0444\043b\0430\0439\043d-\0432\043e\0441\043f\0440\043e\0438\0437\0432\0435\0434\0435\043d\0438\0435 \0434\043e\0441\0442\0443\043f\043d\043e \0432 \043f\0440\0438\043b\043e\0436\0435\u043d\u0438\u0438', 'bi-exclamation-circle');
     return;
   }
-  state.queue = getDownloadedTrackRegistry().map(track => {
-    let offlineUrl = '';
-    try { offlineUrl = bridge.getDownloadedTrackUrl(track.fileName) || ''; } catch (_) {}
-    return {
-      id: String(track.id), title: track.title, artists: track.artist || '', offlineUrl,
-      offlineFileName: track.fileName, coverUri: track.coverUri || PLACEHOLDER_COVER,
-      explicit: false, isLiberty: false
-    };
-  }).filter(track => track.offlineUrl);
-  state.queueMode = 'downloads';
-  state.queueIndex = state.queue.findIndex(track =>
+  const current = state.currentTrack;
+  if (state.queueMode === 'downloads' && String(current?.id) === String(trackId) &&
+      current.track?.offlineFileName === fileName) {
+    if (activePlayer.paused || activePlayer.error) return resumePlayback();
+    return;
+  }
+  const queue = getDownloadedQueue();
+  const index = queue.findIndex(track =>
     String(track.id) === String(trackId) && track.offlineFileName === fileName
   );
-  if (state.queueIndex < 0) {
+  if (index < 0) {
     showToast('\u0417\0430\0433\0440\0443\0436\0435\043d\043d\044b\0439 \0444\0430\0439\043b \043d\0435 \043d\0430\0439\0434\0435\043d \043d\0430 \0443\0441\0442\0440\043e\0439\u0441\0442\0432\0435', 'bi-exclamation-triangle');
     return;
   }
+  state.queue = queue;
+  state.queueIndex = index;
+  state.nextShuffleIndex = null;
+  state.queueMode = 'downloads';
   updatePlaybackContextHeader('\u041e\0424\041b\0410\0419\041d-\041f\0420\041e\0421\041b\0423\0428\0418\0412\0410\041d\0418\0415', '\u0417\0430\0433\0440\0443\0437\043a\0438');
   playQueueTrack(state.queue[state.queueIndex]);
 }
@@ -3226,10 +3448,14 @@ function deleteDownloadedTrack(trackId, fileName) {
     localStorage.removeItem('ym_downloaded_track:' + String(trackId));
   }
   localStorage.removeItem(downloadStorageKey(record.fileName));
+  removeUnavailableDownloads(new Set([record.fileName]));
+  if (record.toCache) refreshAudioCacheUsage();
   renderDownloadedTracks();
   if (state.currentTrack && String(state.currentTrack.id) === String(trackId) &&
       state.currentTrack.track?.offlineFileName === record.fileName) {
-    activePlayer.pause(); state.isPlaying = false; updatePlayButtons();
+    pausePlayback();
+    activePlayer.removeAttribute('src');
+    activePlayer.load();
   }
 }
 
@@ -3302,9 +3528,51 @@ function downloadVariantKey(trackId, toCache) {
   return `${String(trackId)}:${toCache ? 'cache' : 'library'}`;
 }
 
-const DOWNLOADED_TRACKS_KEY = 'ym_downloaded_tracks_v1';
 const pendingDownloadMetadata = new Map();
 const activeDownloadIds = new Set();
+const autoCacheQueue = new Map();
+const CACHE_CLEAR_PENDING_KEY = 'ym_audio_cache_clear_pending';
+const cacheFilesToClear = readPendingCacheClear();
+let cacheClearGeneration = 0;
+let trackExcludedFromAutoCache = null;
+let activeAutoCacheTrackId = null;
+let autoCacheEnabled = localStorage.getItem(AUTO_CACHE_LIKES_KEY) === '1';
+let autoCacheOverLimit = false;
+const storedAutoCacheLimit = localStorage.getItem(AUTO_CACHE_LIMIT_KEY);
+let autoCacheLimit = /^[0-5]$/.test(storedAutoCacheLimit ?? '') ? Number(storedAutoCacheLimit) : 1;
+
+const autoCacheToggle = document.getElementById('toggle-auto-cache-likes');
+if (autoCacheToggle && typeof window.AndroidBridge?.downloadTrack === 'function') {
+  document.getElementById('settings-downloads')?.removeAttribute('hidden');
+  autoCacheToggle.checked = autoCacheEnabled;
+  autoCacheToggle.addEventListener('change', () => {
+    autoCacheEnabled = autoCacheToggle.checked;
+    localStorage.setItem(AUTO_CACHE_LIKES_KEY, autoCacheEnabled ? '1' : '0');
+    if (autoCacheEnabled) cacheCurrentLikedTrack();
+    else autoCacheQueue.clear();
+  });
+}
+const autoCacheLimitSelect = document.getElementById('auto-cache-limit');
+if (autoCacheLimitSelect && typeof window.AndroidBridge?.getAudioCacheFiles === 'function') {
+  autoCacheLimitSelect.value = String(autoCacheLimit);
+  autoCacheLimitSelect.addEventListener('change', () => {
+    autoCacheLimit = Number(autoCacheLimitSelect.value);
+    localStorage.setItem(AUTO_CACHE_LIMIT_KEY, String(autoCacheLimit));
+    refreshAudioCacheUsage();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && document.getElementById('view-settings')?.classList.contains('active')) {
+      refreshAudioCacheUsage();
+    }
+  });
+  setTimeout(refreshAudioCacheUsage, 0);
+}
+const clearAudioCacheButton = document.getElementById('clear-audio-cache');
+if (clearAudioCacheButton && typeof window.AndroidBridge?.getAudioCacheFiles === 'function' &&
+    typeof window.AndroidBridge?.deleteAudioCacheFile === 'function') {
+  clearAudioCacheButton.hidden = false;
+  clearAudioCacheButton.addEventListener('click', clearAudioCache);
+}
 
 function getDownloadedTrackRegistry() {
   try {
@@ -3315,15 +3583,244 @@ function getDownloadedTrackRegistry() {
   }
 }
 
-function isTrackDownloaded(trackId, artist, title) {
+function formatCacheBytes(bytes) {
+  const [unit, scale] = bytes >= CACHE_GIGABYTE ? ['ГБ', CACHE_GIGABYTE]
+    : bytes >= 1024 ** 2 ? ['МБ', 1024 ** 2]
+    : bytes >= 1024 ? ['КБ', 1024] : ['Б', 1];
+  return `${(bytes / scale).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ${unit}`;
+}
+
+function isLegacyAutoCacheRecord(record) {
+  if (!record?.toCache || !record.fileName) return false;
+  const ext = record.fileName.split('.').pop();
+  const manualName = buildDownloadFileName(record.artist, record.title, ext, record.id);
+  const legacyName = buildDownloadFileName('', 'track', ext, record.id);
+  return legacyName !== manualName && record.fileName === legacyName.replace(/(\.[^.]+)$/, ' [cache]$1');
+}
+
+function getPlayerCacheFile(player) {
+  const prefix = 'https://offline.local/cache/';
+  if (!player?.src?.startsWith(prefix)) return '';
+  try { return decodeURIComponent(player.src.slice(prefix.length)); } catch (_) { return ''; }
+}
+
+function removeEvictedCacheRecords(records, evicted) {
+  removeUnavailableDownloads(evicted);
+  const removedCache = record => record?.toCache && evicted.has(record.fileName);
+  const remaining = records.filter(record => !removedCache(record));
+  if (remaining.length === records.length) return;
+  const remainingIds = new Set(remaining.map(record => String(record?.id)));
+  try {
+    localStorage.setItem(DOWNLOADED_TRACKS_KEY, JSON.stringify(remaining));
+    for (const record of records) {
+      if (!removedCache(record)) continue;
+      localStorage.removeItem(downloadStorageKey(record.fileName));
+      const id = String(record.id);
+      if (remainingIds.has(id)) continue;
+      localStorage.removeItem(`ym_downloaded_track:${id}`);
+      dom.tracksList.querySelector(`[data-track-id="${CSS.escape(id)}"] .track-download-state`)?.remove();
+    }
+  } catch (error) {
+    ylogError('DOWNLOAD', `could not update cache records: ${error?.name || 'Error'}`);
+  }
+}
+
+function readAudioCacheFiles() {
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.getAudioCacheFiles !== 'function') return null;
+  try {
+    return new Map(Object.entries(JSON.parse(bridge.getAudioCacheFiles()))
+      .filter(([, info]) => Number.isSafeInteger(info?.[0]) && info[0] >= 0));
+  } catch (_) {
+    return null;
+  }
+}
+
+function readPendingCacheClear() {
+  try {
+    const names = JSON.parse(localStorage.getItem(CACHE_CLEAR_PENDING_KEY) || '[]');
+    if (Array.isArray(names)) return new Set(names.filter(name => typeof name === 'string' && name));
+  } catch (_) {}
+  return new Set();
+}
+
+function savePendingCacheClear() {
+  try {
+    if (cacheFilesToClear.size) {
+      localStorage.setItem(CACHE_CLEAR_PENDING_KEY, JSON.stringify([...cacheFilesToClear]));
+    } else {
+      localStorage.removeItem(CACHE_CLEAR_PENDING_KEY);
+    }
+  } catch (error) {
+    ylogError('DOWNLOAD', `could not save pending cache cleanup: ${error?.name || 'Error'}`);
+  }
+}
+
+function getProtectedCacheFiles() {
+  const files = new Set([getPlayerCacheFile(activePlayer)]);
+  if (!preloadPlayer.paused) files.add(getPlayerCacheFile(preloadPlayer));
+  for (const [fileName, track] of pendingDownloadMetadata) {
+    if (track.toCache) {
+      files.add(fileName);
+      files.add(fileName + '.part');
+    }
+  }
+  return files;
+}
+
+function clearAudioCache() {
+  const files = readAudioCacheFiles();
+  if (!files) {
+    showToast('Не удалось прочитать аудиокэш', 'bi-exclamation-circle');
+    return;
+  }
+  const names = new Set(files.keys());
+  for (const track of getDownloadedTrackRegistry()) {
+    if (track?.toCache && track.fileName) names.add(track.fileName);
+  }
+  if (!names.size && ![...pendingDownloadMetadata.values()].some(track => track.toCache) && !activeAutoCacheTrackId) {
+    showToast('Аудиокэш уже пуст', 'bi-info-circle');
+    return;
+  }
+  if (!window.confirm('Очистить аудиокэш приложения? Автоматические и ручные копии в кэше будут удалены. Открытый трек удалится после переключения.')) return;
+
+  ++cacheClearGeneration;
+  autoCacheQueue.clear();
+  trackExcludedFromAutoCache = state.currentTrack;
+  names.forEach(name => cacheFilesToClear.add(name));
+  savePendingCacheClear();
+  const protectedFiles = getProtectedCacheFiles();
+  refreshAudioCacheUsage();
+  if ([...cacheFilesToClear].some(name => !protectedFiles.has(name))) {
+    showToast('Не удалось удалить часть файлов аудиокэша', 'bi-exclamation-circle');
+  } else if (cacheFilesToClear.size) {
+    showToast('Аудиокэш очищен. Файлы в работе удалятся позже', 'bi-info-circle');
+  } else {
+    showToast('Аудиокэш очищен', 'bi-check-circle-fill');
+  }
+}
+
+function refreshAudioCacheUsage(preserveFile = '') {
+  const autoUsage = document.getElementById('auto-cache-usage');
+  const totalUsage = document.getElementById('audio-cache-usage');
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.getAudioCacheFiles !== 'function') return;
+  const files = readAudioCacheFiles();
+  if (!files) {
+    if (autoUsage) autoUsage.textContent = 'Недоступно';
+    if (totalUsage) totalUsage.textContent = 'Недоступно';
+    return;
+  }
+
+  const activeFiles = getProtectedCacheFiles();
+  if (preserveFile) activeFiles.add(preserveFile);
+  const evicted = new Set();
+  for (const name of cacheFilesToClear) {
+    if (activeFiles.has(name)) continue;
+    if (files.has(name) && !bridge.deleteAudioCacheFile(name)) continue;
+    files.delete(name);
+    cacheFilesToClear.delete(name);
+    evicted.add(name);
+  }
+  if (evicted.size) savePendingCacheClear();
+
+  const records = getDownloadedTrackRegistry();
+  const knownAutomatic = new Set(records.filter(record => record?.autoCache || isLegacyAutoCacheRecord(record))
+    .map(record => record.fileName));
+  const automatic = [...files].filter(([name]) => /^ym-auto-[\w%!~*'()-]+\.(?:mp3|flac)$/.test(name) ||
+    knownAutomatic.has(name));
+  let totalBytes = [...files.values()].reduce((total, [bytes]) => total + bytes, 0);
+  let autoBytes = automatic.reduce((total, [, info]) => total + info[0], 0);
+  const limit = autoCacheLimit * CACHE_GIGABYTE;
+  if (limit && autoBytes > limit && typeof bridge.deleteAudioCacheFile === 'function') {
+    automatic.sort((a, b) => a[1][1] - b[1][1]);
+    for (const [name, [bytes]] of automatic) {
+      if (autoBytes <= limit) break;
+      if (activeFiles.has(name) || !bridge.deleteAudioCacheFile(name)) continue;
+      autoBytes -= bytes;
+      totalBytes -= bytes;
+      evicted.add(name);
+    }
+  }
+
+  autoCacheOverLimit = Boolean(limit && autoBytes > limit);
+  if (evicted.size) {
+    if (evicted.has(getPlayerCacheFile(preloadPlayer))) clearPreloadedTrack();
+    removeEvictedCacheRecords(records, evicted);
+    if (document.getElementById('library-downloads-view')?.style.display === 'block') renderDownloadedTracks();
+  }
+  if (autoUsage) autoUsage.textContent = limit ? `${formatCacheBytes(autoBytes)} из ${formatCacheBytes(limit)}`
+    : formatCacheBytes(autoBytes);
+  if (totalUsage) totalUsage.textContent = formatCacheBytes(totalBytes);
+  return evicted;
+}
+
+function getCachedTrackUrl(trackId) {
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.getDownloadedTrackUrl !== 'function') return '';
+  for (const track of getDownloadedTrackRegistry()) {
+    if (!track?.toCache || !track.fileName || cacheFilesToClear.has(track.fileName) ||
+        String(track.id) !== String(trackId)) continue;
+    try {
+      const url = bridge.getDownloadedTrackUrl(track.fileName);
+      if (url) return url;
+    } catch (_) {}
+  }
+  return '';
+}
+
+function cacheCurrentLikedTrack() {
+  const track = state.currentTrack;
+  if (!autoCacheEnabled || !track?.id || !isActiveAudioPlaying()) return;
+  const pending = pendingTrackLikes.get(String(track.id));
+  if (pending) {
+    pending.playedTrack = track;
+    return;
+  }
+  queueLikedTrackForCache(track);
+}
+
+function queueLikedTrackForCache(track) {
+  const id = String(track.id);
+  if (!autoCacheEnabled || !state.token || !state.likedTrackIds.has(id) || track.track?.offlineUrl ||
+      trackExcludedFromAutoCache === track) return;
+  if (typeof window.AndroidBridge?.downloadTrack !== 'function' || activeAutoCacheTrackId === id) return;
+  autoCacheQueue.set(id, track);
+  void drainAutoCacheQueue();
+}
+
+async function drainAutoCacheQueue() {
+  if (!autoCacheEnabled || activeAutoCacheTrackId) return;
+
+  for (const [id, track] of autoCacheQueue) {
+    autoCacheQueue.delete(id);
+    const activeKey = downloadVariantKey(id, true);
+    if (!state.likedTrackIds.has(id) || activeDownloadIds.has(activeKey)) continue;
+
+    activeAutoCacheTrackId = id;
+    try {
+      await enqueueTrackDownload(track, track.artist, id, true, true);
+    } catch (error) {
+      ylogError('DOWNLOAD', `auto-cache preparation failed track=${id}: ${error?.message || error}`);
+    }
+    // Keep the slot until the native download reports completion.
+    if (activeAutoCacheTrackId !== id || activeDownloadIds.has(activeKey)) return;
+    activeAutoCacheTrackId = null;
+  }
+}
+
+function isTrackDownloaded(trackId, artist, title, downloadedTrackIds) {
   if (trackId && localStorage.getItem(`ym_downloaded_track:${String(trackId)}`) === '1') return true;
-  if (trackId && getDownloadedTrackRegistry().some(item => String(item.id) === String(trackId))) return true;
+  if (trackId && downloadedTrackIds.has(String(trackId))) return true;
   return Boolean(artist && title && localStorage.getItem(
     downloadStorageKey(buildDownloadFileName(artist, title, 'flac'))
   ) === '1');
 }
 
 function hasDownloadedVariant(trackId, toCache) {
+  if (toCache && typeof window.AndroidBridge?.getDownloadedTrackUrl === 'function') {
+    return Boolean(getCachedTrackUrl(trackId));
+  }
   return getDownloadedTrackRegistry().some(item =>
     String(item.id) === String(trackId) && Boolean(item.toCache) === Boolean(toCache)
   );
@@ -3339,33 +3836,55 @@ function setDownloadButtonsProgress(percent, active) {
 }
 
 window.onTrackDownloadProgress = function(fileName, percent, done, error) {
-  if (error) {
-    const metadata = pendingDownloadMetadata.get(fileName);
-    if (metadata) activeDownloadIds.delete(downloadVariantKey(metadata.id, metadata.toCache));
-    pendingDownloadMetadata.delete(fileName);
-    setDownloadButtonsProgress(0, false);
-    showToast(`Ошибка загрузки: ${error}`, 'bi-exclamation-triangle');
-    return;
-  }
-  setDownloadButtonsProgress(percent, !done);
-  if (done) {
-    const metadata = pendingDownloadMetadata.get(fileName);
-    pendingDownloadMetadata.delete(fileName);
-    if (metadata) {
-      activeDownloadIds.delete(downloadVariantKey(metadata.id, metadata.toCache));
-      localStorage.setItem(downloadStorageKey(fileName), '1');
-      localStorage.setItem(`ym_downloaded_track:${metadata.id}`, '1');
-      const records = getDownloadedTrackRegistry().filter(item =>
-        !(String(item.id) === String(metadata.id) && item.fileName === fileName)
-      );
-      records.unshift({ ...metadata, fileName, completedAt: Date.now() });
-      try { localStorage.setItem(DOWNLOADED_TRACKS_KEY, JSON.stringify(records)); } catch (_) {}
-      if (document.getElementById('library-downloads-view')?.style.display !== 'none') {
-        renderDownloadedTracks();
-      }
+  const metadata = pendingDownloadMetadata.get(fileName);
+  if (!metadata) return;
+  const { autoCache, clearGeneration, ...track } = metadata;
+  if (!autoCache) setDownloadButtonsProgress(error ? 0 : percent, !done && !error);
+  if (!done && !error) return;
+
+  pendingDownloadMetadata.delete(fileName);
+  activeDownloadIds.delete(downloadVariantKey(track.id, track.toCache));
+  try {
+    if (track.toCache && clearGeneration !== cacheClearGeneration) {
+      cacheFilesToClear.add(error ? fileName + '.part' : fileName);
+      savePendingCacheClear();
+      refreshAudioCacheUsage();
+      return;
     }
-    showToast(`Файл загружен: ${fileName}`, 'bi-check-circle-fill', 'success');
-    if (typeof renderTracks === 'function') renderTracks();
+    if (error) {
+      if (!autoCache) showToast(`Ошибка загрузки: ${error}`, 'bi-exclamation-triangle');
+      return;
+    }
+
+    const records = getDownloadedTrackRegistry().filter(item =>
+      item && !(String(item.id) === track.id && (item.fileName === fileName || (track.toCache && item.toCache)))
+    );
+    records.unshift({ ...track, fileName, completedAt: Date.now(), ...(autoCache ? { autoCache: true } : {}) });
+    try {
+      localStorage.setItem(DOWNLOADED_TRACKS_KEY, JSON.stringify(records));
+      localStorage.setItem(downloadStorageKey(fileName), '1');
+      localStorage.setItem(`ym_downloaded_track:${track.id}`, '1');
+    } catch (storageError) {
+      ylogError('DOWNLOAD', `could not save download record track=${track.id}: ${storageError?.name || 'Error'}`);
+    }
+    const evicted = track.toCache ? refreshAudioCacheUsage() : null;
+    if (!evicted?.size && document.getElementById('library-downloads-view')?.style.display === 'block') {
+      renderDownloadedTracks();
+    }
+    if (autoCache) {
+      const row = dom.tracksList.querySelector(`[data-track-id="${CSS.escape(track.id)}"]`);
+      if (!evicted?.has(fileName) && !row?.querySelector('.track-download-state')) {
+        row?.querySelector('.track-dots')?.insertAdjacentHTML('beforebegin', DOWNLOADED_TRACK_ICON);
+      }
+    } else {
+      showToast(`Файл загружен: ${fileName}`, 'bi-check-circle-fill', 'success');
+      renderTracks();
+    }
+  } finally {
+    if (autoCache && activeAutoCacheTrackId === track.id) {
+      activeAutoCacheTrackId = null;
+      void drainAutoCacheQueue();
+    }
   }
 };
 
@@ -3390,86 +3909,73 @@ function detectAudioFormat(streamUrl) {
   return { ext: 'mp3', mime: 'audio/mpeg' };
 }
 
-// Resolve one track's stream URL and hand it to DownloadManager. Deliberately
-// silent so the batch path can enqueue a whole library without a toast per
-// track; downloadTrackToDevice() wraps this with user-facing feedback.
-async function enqueueTrackDownload(track, artistName, trackId, toCache) {
+// Resolve a download and hand it to the native downloader.
+async function enqueueTrackDownload(track, artistName, trackId, toCache, autoCache = false) {
   if (!trackId || !state.token) return false;
-  if (!(window.AndroidBridge && typeof window.AndroidBridge.downloadTrack === 'function')) return false;
+  const bridge = window.AndroidBridge;
+  if (typeof bridge?.downloadTrack !== 'function') return false;
   if (hasDownloadedVariant(trackId, toCache)) return true;
   const activeKey = downloadVariantKey(trackId, toCache);
   if (activeDownloadIds.has(activeKey)) return true;
+  activeDownloadIds.add(activeKey);
+  const clearGeneration = cacheClearGeneration;
 
-  let streamUrl;
-  let downloadInfo;
+  let fileName;
+  let accepted = false;
   try {
     // User downloads are lossless FLAC; the private cache deliberately uses
     // 320 kbps MP3 to avoid consuming excessive storage.
     const downloadQuality = toCache ? 'nq' : 'lossless';
-    downloadInfo = await YandexClient.getDownloadInfo(trackId, state.token, downloadQuality);
-    // getDownloadInfo follows the PC client and returns `url`; the playback
-    // resolver uses the older `streamUrl` field.
-    streamUrl = downloadInfo && (downloadInfo.url || downloadInfo.streamUrl);
-    let streamHost = 'none';
-    try {
-      streamHost = streamUrl ? new URL(streamUrl).hostname : 'none';
-    } catch (_) {
-      streamHost = 'invalid';
+    const downloadInfo = await YandexClient.getDownloadInfo(trackId, state.token, downloadQuality);
+    if (toCache && clearGeneration !== cacheClearGeneration) return false;
+    if (autoCache && (!autoCacheEnabled || !state.likedTrackIds.has(String(trackId)))) return false;
+
+    const streamUrl = downloadInfo?.url || downloadInfo?.streamUrl;
+    if (!streamUrl || !/^https:\/\//i.test(streamUrl)) {
+      ylogError('DOWNLOAD', `missing or unsupported stream URL track=${trackId}`);
+      return false;
     }
-    ylog('DOWNLOAD', `file info resolved track=${trackId} quality=${downloadQuality} host=${streamHost}`);
-  } catch (e) {
-    ylogError('DOWNLOAD', `stream resolve failed track=${trackId}: ${e?.message || e}`);
-    return false;
-  }
 
-  if (!streamUrl) {
-    ylogError('DOWNLOAD', `empty stream URL track=${trackId}`);
-    return false;
-  }
-  // The native guard only accepts https; a relative URL would be rejected there.
-  if (!/^https:\/\//i.test(streamUrl)) {
-    ylogError('DOWNLOAD', `unsupported stream scheme track=${trackId}`);
-    return false;
-  }
+    const { ext, mime } = downloadInfo.codec && String(downloadInfo.codec).includes('flac')
+      ? { ext: 'flac', mime: 'audio/flac' }
+      : detectAudioFormat(streamUrl);
+    const title = track.title || track.track?.title || 'Трек';
+    const artist = artistName || (typeof track.artists === 'string' ? track.artists : '') || '';
+    if (autoCache) {
+      const encodedId = encodeURIComponent(String(trackId)).replace(/\./g, '%2E');
+      fileName = `ym-auto-${encodedId}.${ext}`;
+    } else {
+      const baseName = buildDownloadFileName(artist, title, ext, trackId);
+      fileName = toCache ? baseName.replace(/(\.[^.]+)$/, ' [cache]$1') : baseName;
+    }
+    let coverUri = track.coverUri || track.cover || track.track?.coverUri ||
+      track.track?.cover || track.track?.albums?.[0]?.coverUri || '';
+    if (coverUri.includes('%%')) coverUri = coverUri.replace('%%', '400x400');
+    if (coverUri && !coverUri.startsWith('http') && coverUri !== PLACEHOLDER_COVER) {
+      coverUri = `https://${coverUri}`;
+    }
+    pendingDownloadMetadata.set(fileName, {
+      id: String(trackId),
+      title: String(title),
+      artist: String(artist),
+      coverUri,
+      mime,
+      toCache: Boolean(toCache),
+      clearGeneration,
+      autoCache
+    });
 
-  const { ext, mime } = downloadInfo.codec && String(downloadInfo.codec).includes('flac')
-    ? { ext: 'flac', mime: 'audio/flac' }
-    : detectAudioFormat(streamUrl);
-  const title = track.title || track.track?.title || 'Трек';
-  const artist = artistName || (typeof track.artists === 'string' ? track.artists : '') || '';
-  const publicFileName = buildDownloadFileName(artist, title, ext, trackId);
-  // Keep cache and Music downloads distinct even if both happen to use the
-  // same codec; the native bridge can then resolve/delete by filename safely.
-  const fileName = toCache
-    ? publicFileName.replace(/(\.[^.]+)$/, ' [cache]$1')
-    : publicFileName;
-  let coverUri = track.coverUri || track.cover || track.track?.coverUri ||
-    track.track?.cover || track.track?.albums?.[0]?.coverUri || '';
-  if (coverUri && coverUri.includes('%%')) coverUri = `https://${coverUri.replace('%%', '400x400')}`;
-  else if (coverUri && !coverUri.startsWith('http')) coverUri = `https://${coverUri}`;
-  pendingDownloadMetadata.set(fileName, {
-    id: String(trackId),
-    title: String(title),
-    artist: String(artist),
-    coverUri,
-    mime,
-    toCache: Boolean(toCache)
-  });
-  activeDownloadIds.add(activeKey);
-
-  try {
-    const ok = Boolean(window.AndroidBridge.downloadTrack(streamUrl, fileName, mime, toCache, downloadInfo.keyBase64));
-    if (!ok) {
-      pendingDownloadMetadata.delete(fileName);
+    accepted = Boolean(bridge.downloadTrack(streamUrl, fileName, mime, toCache, downloadInfo.keyBase64));
+    ylog('DOWNLOAD', `bridge enqueue track=${trackId} ok=${accepted} cache=${Boolean(toCache)} file=${fileName}`);
+    return accepted;
+  } catch (error) {
+    ylogError('DOWNLOAD', `download preparation failed track=${trackId}: ${error?.message || error}`);
+    return false;
+  } finally {
+    if (!accepted) {
+      if (fileName) pendingDownloadMetadata.delete(fileName);
       activeDownloadIds.delete(activeKey);
     }
-    ylog('DOWNLOAD', `bridge enqueue track=${trackId} ok=${ok} cache=${Boolean(toCache)} file=${fileName}`);
-    return ok;
-  } catch (e) {
-    pendingDownloadMetadata.delete(fileName);
-    activeDownloadIds.delete(activeKey);
-    ylogError('DOWNLOAD', `bridge exception track=${trackId}: ${e?.message || e}`);
-    return false;
   }
 }
 
@@ -3696,46 +4202,26 @@ function openActionSheet(track) {
 
   if (asBtnLike && trackId) {
     asBtnLike.style.display = 'flex';
-    const isLiked = state.likedTrackIds ? state.likedTrackIds.has(trackId) : false;
+    const isLiked = state.likedTrackIds.has(trackId);
     asBtnLike.querySelector('i').className = isLiked ? 'bi bi-heart-fill text-danger' : 'bi bi-heart';
     asBtnLike.querySelector('i').style.color = isLiked ? '#ff3333' : 'inherit';
     asLikeText.textContent = isLiked ? 'Удалить из коллекции' : 'Добавить в коллекцию';
 
     asBtnLike.onclick = async () => {
       closeActionSheet();
-      const wasLiked = isLiked;
-      const applyUI = (liked) => {
-        if (state.likedTrackIds) {
-          if (liked) state.likedTrackIds.add(trackId);
-          else state.likedTrackIds.delete(trackId);
-        }
-        if (liked) {
-          state.tracks.unshift({ id: trackId, title: track.title, artists: artistName, coverUri: track.coverUri, explicit: track.explicit || track.track?.explicit, isLiberty: track.isLiberty, track: track.track || track });
-        } else {
-          state.tracks = state.tracks.filter(t => String(t.id) !== trackId);
-        }
-        renderTracks();
-        if (state.currentTrack && String(state.currentTrack.id) === trackId) {
-          const heartIcon = dom.btnLike?.querySelector('i');
-          if (heartIcon) {
-            heartIcon.className = liked ? 'bi bi-heart-fill text-danger' : 'bi bi-heart';
-            heartIcon.style.color = liked ? '#ff3333' : 'inherit';
-          }
-        }
-      };
       try {
-        applyUI(!wasLiked);
-        const res = await YandexClient.like(trackId, wasLiked ? 'unlike' : 'like', state.token);
-        if (res && res.success === false) {
-          // fetch() does not reject on 4xx/5xx, so a failed like used to look
-          // successful forever. Put the UI back.
-          applyUI(wasLiked);
-          showToast('Не удалось изменить коллекцию', 'bi-exclamation-circle');
-        }
-      } catch (e) {
-        console.error(e);
-        applyUI(wasLiked);
-        showToast('Сетевая ошибка', 'bi-wifi-off');
+        await toggleTrackLike({
+          ...track,
+          id: trackId,
+          artists: artistName,
+          coverUri: coverUrl,
+          explicit: track.explicit || track.track?.explicit,
+          artistId,
+          track: track.track || track
+        });
+      } catch (error) {
+        console.error(error);
+        showToast('Не удалось изменить коллекцию', 'bi-exclamation-circle');
       }
     };
   }
@@ -4529,10 +5015,11 @@ function initVibeMoodChips() {
         // state.queue, which would push old-mood tracks back in behind the new
         // ones.
         const moodRequestId = ++state.moodRequestSeq;
+        const requestId = playbackRequestId;
         state.isFetchingVibe = false;
         try {
           const data = await YandexClient.getVibe(state.token, null, 'user:onyourwave');
-          if (moodRequestId !== state.moodRequestSeq) return; // a newer mood won
+          if (moodRequestId !== state.moodRequestSeq || requestId !== playbackRequestId) return;
           if (data && data.tracks && data.tracks.length > 0) {
             let nextTracks = dedupeVibeBatch(data.tracks, null, 100);
             rememberVibeBatch(nextTracks, data.batchId);
@@ -4844,6 +5331,7 @@ function initEqualizerAndQualityUI() {
     }
     toggleCrossfade.addEventListener('change', () => {
       crossfadeEnabled = toggleCrossfade.checked;
+      if (!crossfadeEnabled) resetCrossfadeState();
       localStorage.setItem('ym_crossfade_enabled', crossfadeEnabled ? 'true' : 'false');
       if (crossfadeDurationWrap) {
         crossfadeDurationWrap.style.display = crossfadeEnabled ? 'flex' : 'none';
@@ -5807,6 +6295,8 @@ const unlockAudioCtx = () => {
   window.removeEventListener('click', unlockAudioCtx);
   window.removeEventListener('touchstart', unlockAudioCtx);
 };
+if (cacheFilesToClear.size) refreshAudioCacheUsage();
+restorePlaybackState();
 window.addEventListener('click', unlockAudioCtx, { once: true });
 window.addEventListener('touchstart', unlockAudioCtx, { once: true });
 

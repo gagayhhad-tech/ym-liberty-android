@@ -94,7 +94,16 @@
 .end method
 
 .method public shouldInterceptRequest(Landroid/webkit/WebView;Ljava/lang/String;)Landroid/webkit/WebResourceResponse;
-    .registers 13
+    .locals 1
+
+    const/4 v0, 0x0
+    invoke-direct {p0, p1, p2, v0}, Lcom/ymliberty/app/AppWebViewClient;->interceptOfflineAudio(Landroid/webkit/WebView;Ljava/lang/String;Ljava/util/Map;)Landroid/webkit/WebResourceResponse;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method private interceptOfflineAudio(Landroid/webkit/WebView;Ljava/lang/String;Ljava/util/Map;)Landroid/webkit/WebResourceResponse;
+    .locals 10
 
     if-eqz p2, :cond_offline_none
     const-string v0, "https://offline.local/audio/"
@@ -184,27 +193,8 @@
     if-eqz v0, :cond_offline_none
     const-string v4, "audio/mpeg"
     :cond_offline_mime_ready
-    new-instance v7, Ljava/io/FileInputStream;
-    invoke-direct {v7, v3}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
-    new-instance v8, Ljava/util/HashMap;
-    invoke-direct {v8}, Ljava/util/HashMap;-><init>()V
-    const-string v0, "Access-Control-Allow-Origin"
-    const-string v1, "*"
-    invoke-interface {v8, v0, v1}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-    const-string v0, "Content-Length"
-    invoke-virtual {v3}, Ljava/io/File;->length()J
-    move-result-wide v1
-    invoke-static {v1, v2}, Ljava/lang/Long;->toString(J)Ljava/lang/String;
-    move-result-object v1
-    invoke-interface {v8, v0, v1}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-    new-instance v0, Landroid/webkit/WebResourceResponse;
-    move-object v1, v4
-    const/4 v2, 0x0
-    const/16 v3, 0xc8
-    const-string v4, "OK"
-    move-object v5, v8
-    move-object v6, v7
-    invoke-direct/range {v0 .. v6}, Landroid/webkit/WebResourceResponse;-><init>(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/util/Map;Ljava/io/InputStream;)V
+    invoke-static {v3, v4, p3}, Lcom/ymliberty/app/OfflineAudioResponse;->create(Ljava/io/File;Ljava/lang/String;Ljava/util/Map;)Landroid/webkit/WebResourceResponse;
+    move-result-object v0
     :try_end_offline
     .catch Ljava/lang/Throwable; {:try_start_offline .. :try_end_offline} :catch_offline
     return-object v0
@@ -217,7 +207,7 @@
 .end method
 
 .method public shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
-    .registers 5
+    .locals 2
 
     if-eqz p2, :cond_request_none
     invoke-interface {p2}, Landroid/webkit/WebResourceRequest;->getUrl()Landroid/net/Uri;
@@ -225,7 +215,9 @@
     if-eqz v0, :cond_request_none
     invoke-virtual {v0}, Landroid/net/Uri;->toString()Ljava/lang/String;
     move-result-object v0
-    invoke-virtual {p0, p1, v0}, Lcom/ymliberty/app/AppWebViewClient;->shouldInterceptRequest(Landroid/webkit/WebView;Ljava/lang/String;)Landroid/webkit/WebResourceResponse;
+    invoke-interface {p2}, Landroid/webkit/WebResourceRequest;->getRequestHeaders()Ljava/util/Map;
+    move-result-object v1
+    invoke-direct {p0, p1, v0, v1}, Lcom/ymliberty/app/AppWebViewClient;->interceptOfflineAudio(Landroid/webkit/WebView;Ljava/lang/String;Ljava/util/Map;)Landroid/webkit/WebResourceResponse;
     move-result-object v0
     return-object v0
 

@@ -8,7 +8,6 @@
 .field private final mFileName:Ljava/lang/String;
 .field private final mToCache:Z
 .field private final mKeyBase64:Ljava/lang/String;
-.field private mDownloaded:I
 .field private mLastPercent:I
 
 .method public constructor <init>(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V
@@ -20,8 +19,6 @@
     iput-object p3, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
     iput-boolean p4, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mToCache:Z
     iput-object p5, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mKeyBase64:Ljava/lang/String;
-    const/4 v0, 0x0
-    iput v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mDownloaded:I
     const/4 v0, -0x1
     iput v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
     return-void
@@ -52,22 +49,35 @@
     return-void
 .end method
 
+.method private static closeQuietly(Ljava/io/Closeable;)V
+    .locals 0
+    if-eqz p0, :done
+    :try_start
+    invoke-interface {p0}, Ljava/io/Closeable;->close()V
+    :try_end
+    .catch Ljava/io/IOException; {:try_start .. :try_end} :done
+    :done
+    return-void
+.end method
+
 .method public run()V
     .registers 16
 
     const/4 v0, 0x0
+    const/4 v1, 0x0    # HTTP connection
+    const/4 v4, 0x0    # partial file
+    const/4 v5, 0x0    # input stream
+    const/4 v6, 0x0    # output stream
     :try_start_0
-    const/4 v1, 0x0
-    const/4 v2, 0x0
-    const/4 v3, 0x0
-    invoke-direct {p0, v1, v2, v3}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
+    invoke-direct {p0, v0, v0, v0}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
 
-    new-instance v1, Ljava/net/URL;
+    new-instance v7, Ljava/net/URL;
     iget-object v2, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mUrl:Ljava/lang/String;
-    invoke-direct {v1, v2}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
-    invoke-virtual {v1}, Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
-    move-result-object v1
-    check-cast v1, Ljava/net/HttpURLConnection;
+    invoke-direct {v7, v2}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v7}, Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
+    move-result-object v7
+    check-cast v7, Ljava/net/HttpURLConnection;
+    move-object v1, v7
 
     const/16 v2, 0x3a98
     invoke-virtual {v1, v2}, Ljava/net/HttpURLConnection;->setConnectTimeout(I)V
@@ -80,6 +90,9 @@
     const-string v2, "Accept"
     const-string v3, "audio/*,*/*;q=0.8"
     invoke-virtual {v1, v2, v3}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
+    const-string v2, "Accept-Encoding"
+    const-string v3, "identity"
+    invoke-virtual {v1, v2, v3}, Ljava/net/HttpURLConnection;->setRequestProperty(Ljava/lang/String;Ljava/lang/String;)V
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->connect()V
 
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getResponseCode()I
@@ -91,26 +104,26 @@
 
     :cond_http_error
     new-instance v3, Ljava/io/IOException;
-    new-instance v4, Ljava/lang/StringBuilder;
-    const-string v5, "HTTP "
-    invoke-direct {v4, v5}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-    invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    new-instance v7, Ljava/lang/StringBuilder;
+    const-string v8, "HTTP "
+    invoke-direct {v7, v8}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v7, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v2
     invoke-direct {v3, v2}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
     throw v3
 
     :cond_http_ok
-    invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getContentLength()I
-    move-result v12
+    invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getContentLengthLong()J
+    move-result-wide v12
     iget-object v2, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mContext:Landroid/content/Context;
     iget-boolean v3, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mToCache:Z
     if-eqz v3, :cond_music_dir
     invoke-virtual {v2}, Landroid/content/Context;->getCacheDir()Ljava/io/File;
     move-result-object v2
     new-instance v3, Ljava/io/File;
-    const-string v4, "ym-downloads"
-    invoke-direct {v3, v2, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    const-string v7, "ym-downloads"
+    invoke-direct {v3, v2, v7}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
     move-object v2, v3
     goto :cond_dir_ready
 
@@ -124,44 +137,42 @@
     invoke-virtual {v2}, Ljava/io/File;->mkdirs()Z
 
     new-instance v3, Ljava/io/File;
-    iget-object v4, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
-    invoke-direct {v3, v2, v4}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
-    new-instance v4, Ljava/io/File;
-    new-instance v5, Ljava/lang/StringBuilder;
-    iget-object v6, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
-    invoke-direct {v5, v6}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-    const-string v6, ".part"
-    invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-    move-result-object v5
-    invoke-direct {v4, v2, v5}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    iget-object v7, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
+    invoke-direct {v3, v2, v7}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    const-string v8, ".part"
+    invoke-virtual {v7, v8}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v7
+    new-instance v8, Ljava/io/File;
+    invoke-direct {v8, v2, v7}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    move-object v4, v8
 
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getInputStream()Ljava/io/InputStream;
     move-result-object v5
 
     # Yandex get-file-info returns AES-CTR encrypted audio. Decrypt while
     # streaming so no second copy of the track is kept in memory.
-    iget-object v6, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mKeyBase64:Ljava/lang/String;
+    iget-object v10, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mKeyBase64:Ljava/lang/String;
     const/4 v7, 0x0
-    invoke-static {v6, v7}, Landroid/util/Base64;->decode(Ljava/lang/String;I)[B
-    move-result-object v6
+    invoke-static {v10, v7}, Landroid/util/Base64;->decode(Ljava/lang/String;I)[B
+    move-result-object v10
     new-instance v7, Ljavax/crypto/spec/SecretKeySpec;
     const-string v8, "AES"
-    invoke-direct {v7, v6, v8}, Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V
-    const/16 v6, 0x10
-    new-array v6, v6, [B
+    invoke-direct {v7, v10, v8}, Ljavax/crypto/spec/SecretKeySpec;-><init>([BLjava/lang/String;)V
+    const/16 v10, 0x10
+    new-array v10, v10, [B
     new-instance v8, Ljavax/crypto/spec/IvParameterSpec;
-    invoke-direct {v8, v6}, Ljavax/crypto/spec/IvParameterSpec;-><init>([B)V
-    const-string v6, "AES/CTR/NoPadding"
-    invoke-static {v6}, Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;
-    move-result-object v6
+    invoke-direct {v8, v10}, Ljavax/crypto/spec/IvParameterSpec;-><init>([B)V
+    const-string v10, "AES/CTR/NoPadding"
+    invoke-static {v10}, Ljavax/crypto/Cipher;->getInstance(Ljava/lang/String;)Ljavax/crypto/Cipher;
+    move-result-object v10
     const/4 v9, 0x2
-    invoke-virtual {v6, v9, v7, v8}, Ljavax/crypto/Cipher;->init(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V
+    invoke-virtual {v10, v9, v7, v8}, Ljavax/crypto/Cipher;->init(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V
     new-instance v7, Ljavax/crypto/CipherInputStream;
-    invoke-direct {v7, v5, v6}, Ljavax/crypto/CipherInputStream;-><init>(Ljava/io/InputStream;Ljavax/crypto/Cipher;)V
+    invoke-direct {v7, v5, v10}, Ljavax/crypto/CipherInputStream;-><init>(Ljava/io/InputStream;Ljavax/crypto/Cipher;)V
     move-object v5, v7
-    new-instance v6, Ljava/io/FileOutputStream;
-    invoke-direct {v6, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    new-instance v7, Ljava/io/FileOutputStream;
+    invoke-direct {v7, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    move-object v6, v7
     const/16 v7, 0x4000
     new-array v7, v7, [B
     const-wide/16 v8, 0x0
@@ -173,26 +184,36 @@
     if-eq v10, v11, :cond_finish
     const/4 v11, 0x0
     invoke-virtual {v6, v7, v11, v10}, Ljava/io/FileOutputStream;->write([BII)V
-    move v14, v10
     int-to-long v10, v10
     add-long/2addr v8, v10
-    if-lez v12, :cond_read
-    iget v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mDownloaded:I
-    add-int/2addr v13, v14
-    iput v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mDownloaded:I
-    mul-int/lit8 v13, v13, 0x64
-    div-int/2addr v13, v12
-    iget v14, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
-    sub-int v14, v13, v14
+    const-wide/16 v10, 0x0
+    cmp-long v14, v12, v10
+    if-lez v14, :cond_read
+    const-wide/16 v10, 0x64
+    mul-long/2addr v10, v8
+    div-long/2addr v10, v12
+    long-to-int v14, v10
+    const/16 v11, 0x63
+    invoke-static {v14, v11}, Ljava/lang/Math;->min(II)I
+    move-result v14
+    iget v11, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
+    sub-int v11, v14, v11
     const/4 v10, 0x2
-    if-lt v14, v10, :cond_read
-    iput v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
-    const/4 v14, 0x0
-    const/4 v12, 0x0
-    invoke-direct {p0, v13, v14, v12}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
+    if-lt v11, v10, :cond_read
+    iput v14, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
+    invoke-direct {p0, v14, v0, v0}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
     goto :cond_read
 
     :cond_finish
+    const-wide/16 v10, 0x0
+    cmp-long v14, v8, v10
+    if-lez v14, :cond_incomplete
+    cmp-long v14, v12, v10
+    if-ltz v14, :cond_commit
+    cmp-long v14, v8, v12
+    if-nez v14, :cond_incomplete
+
+    :cond_commit
     invoke-virtual {v6}, Ljava/io/FileOutputStream;->flush()V
     invoke-virtual {v6}, Ljava/io/FileOutputStream;->close()V
     invoke-virtual {v5}, Ljava/io/InputStream;->close()V
@@ -231,22 +252,36 @@
 
     :cond_no_dir
     new-instance v3, Ljava/io/IOException;
-    const-string v4, "download directory unavailable"
-    invoke-direct {v3, v4}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    const-string v7, "download directory unavailable"
+    invoke-direct {v3, v7}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
     throw v3
 
     :cond_rename_error
     new-instance v3, Ljava/io/IOException;
-    const-string v4, "download rename failed"
-    invoke-direct {v3, v4}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    const-string v7, "download rename failed"
+    invoke-direct {v3, v7}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    throw v3
+
+    :cond_incomplete
+    new-instance v3, Ljava/io/IOException;
+    const-string v7, "загрузка прервалась, файл неполный"
+    invoke-direct {v3, v7}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
     throw v3
 
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
     :catch_0
-    move-exception v1
-    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-exception v2
+    invoke-static {v6}, Lcom/ymliberty/app/TrackDownloadRunnable;->closeQuietly(Ljava/io/Closeable;)V
+    invoke-static {v5}, Lcom/ymliberty/app/TrackDownloadRunnable;->closeQuietly(Ljava/io/Closeable;)V
+    if-eqz v1, :cond_cleanup_file
+    invoke-virtual {v1}, Ljava/net/HttpURLConnection;->disconnect()V
+    :cond_cleanup_file
+    if-eqz v4, :cond_cleanup_done
+    invoke-virtual {v4}, Ljava/io/File;->delete()Z
+    :cond_cleanup_done
+    invoke-virtual {v2}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
     move-result-object v2
     if-nez v2, :cond_error_log
     const-string v2, "unknown native download error"

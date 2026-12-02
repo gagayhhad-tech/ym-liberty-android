@@ -382,6 +382,40 @@
           </div>
         </div>
 
+        <div class="settings-section" id="settings-downloads" hidden>
+          <h3>Загрузки</h3>
+          <div class="setting-item" style="gap: 12px;">
+            <div>
+              <label for="toggle-auto-cache-likes">Автокэш любимых треков</label>
+              <p id="auto-cache-likes-description" style="font-size: 12px; color: var(--text-secondary); margin: 2px 0 0;">
+                Сохраняет для офлайна только лайкнутые треки, которые вы слушаете.
+              </p>
+            </div>
+            <label class="switch" style="flex-shrink: 0;">
+              <input type="checkbox" id="toggle-auto-cache-likes" aria-describedby="auto-cache-likes-description">
+              <span class="slider round"></span>
+            </label>
+          </div>
+          <div class="setting-item">
+            <label for="auto-cache-limit">Лимит автокэша</label>
+            <select id="auto-cache-limit" class="cache-limit-select">
+              <option value="1">1 ГБ</option>
+              <option value="2">2 ГБ</option>
+              <option value="3">3 ГБ</option>
+              <option value="4">4 ГБ</option>
+              <option value="5">5 ГБ</option>
+              <option value="0">Без ограничений</option>
+            </select>
+          </div>
+          <div class="setting-item cache-usage">
+            <div><span>Занято автокэшем</span><output id="auto-cache-usage" for="auto-cache-limit">—</output></div>
+            <div><span>Аудиокэш всего</span><output id="audio-cache-usage">—</output></div>
+          </div>
+          <div class="cache-clear-row">
+            <button type="button" class="cache-clear-button" id="clear-audio-cache" hidden>Очистить кэш</button>
+          </div>
+        </div>
+
         <!-- View: Settings - About App Section -->
         <div class="settings-section about-section">
           <h3>О приложении</h3>

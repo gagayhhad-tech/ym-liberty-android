@@ -162,6 +162,48 @@ body {
   padding: 15px 0 5px;
 }
 
+.cache-limit-select {
+  max-width: 55%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  color: inherit;
+  font: inherit;
+  color-scheme: dark;
+}
+
+.cache-usage {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cache-usage > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cache-usage output {
+  color: var(--text-secondary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cache-clear-row {
+  padding: 12px 0;
+}
+
+.cache-clear-button {
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--danger-color);
+  font: inherit;
+  cursor: pointer;
+}
+
 .setting-item {
   display: flex;
   justify-content: space-between;
