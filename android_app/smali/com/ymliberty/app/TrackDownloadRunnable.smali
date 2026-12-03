@@ -152,6 +152,10 @@
     # Yandex get-file-info returns AES-CTR encrypted audio. Decrypt while
     # streaming so no second copy of the track is kept in memory.
     iget-object v10, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mKeyBase64:Ljava/lang/String;
+    invoke-static {v10}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+    move-result v7
+    if-nez v7, :cond_plain_mp3
+
     const/4 v7, 0x0
     invoke-static {v10, v7}, Landroid/util/Base64;->decode(Ljava/lang/String;I)[B
     move-result-object v10
@@ -170,6 +174,44 @@
     new-instance v7, Ljavax/crypto/CipherInputStream;
     invoke-direct {v7, v5, v10}, Ljavax/crypto/CipherInputStream;-><init>(Ljava/io/InputStream;Ljavax/crypto/Cipher;)V
     move-object v5, v7
+    goto :cond_open_output
+
+    :cond_plain_mp3
+    # Liberty supplies an ordinary MP3 for private caching. Reject a CDN error
+    # page even if it was returned with HTTP 200.
+    iget-boolean v7, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mToCache:Z
+    if-eqz v7, :cond_invalid_mp3
+    new-instance v7, Ljava/io/BufferedInputStream;
+    invoke-direct {v7, v5}, Ljava/io/BufferedInputStream;-><init>(Ljava/io/InputStream;)V
+    move-object v5, v7
+    const/4 v8, 0x3
+    invoke-virtual {v7, v8}, Ljava/io/BufferedInputStream;->mark(I)V
+    invoke-virtual {v7}, Ljava/io/BufferedInputStream;->read()I
+    move-result v8
+    invoke-virtual {v7}, Ljava/io/BufferedInputStream;->read()I
+    move-result v9
+    if-ltz v9, :cond_invalid_mp3
+    const/16 v10, 0xff
+    if-ne v8, v10, :cond_id3
+    and-int/lit16 v9, v9, 0xe0
+    const/16 v10, 0xe0
+    if-ne v9, v10, :cond_invalid_mp3
+    goto :cond_reset_input
+
+    :cond_id3
+    const/16 v10, 0x49
+    if-ne v8, v10, :cond_invalid_mp3
+    const/16 v10, 0x44
+    if-ne v9, v10, :cond_invalid_mp3
+    invoke-virtual {v7}, Ljava/io/BufferedInputStream;->read()I
+    move-result v8
+    const/16 v10, 0x33
+    if-ne v8, v10, :cond_invalid_mp3
+
+    :cond_reset_input
+    invoke-virtual {v7}, Ljava/io/BufferedInputStream;->reset()V
+
+    :cond_open_output
     new-instance v7, Ljava/io/FileOutputStream;
     invoke-direct {v7, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
     move-object v6, v7
@@ -265,6 +307,12 @@
     :cond_incomplete
     new-instance v3, Ljava/io/IOException;
     const-string v7, "загрузка прервалась, файл неполный"
+    invoke-direct {v3, v7}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    throw v3
+
+    :cond_invalid_mp3
+    new-instance v3, Ljava/io/IOException;
+    const-string v7, "Источник Liberty не вернул MP3"
     invoke-direct {v3, v7}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
     throw v3
 

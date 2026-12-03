@@ -824,20 +824,27 @@ const STREAM_CACHE_LIMIT = 100;
 let preloadedTrack = null;     // { id, streamUrl, ... }
 let preloadPromise = null;
 
-async function fetchTrackStream(id, forceRefresh = false, qualityOverride = null) {
+async function fetchTrackStream(id, forceRefresh = false, qualityOverride = null, requireLiberty = false) {
   const idStr = String(id);
   if (!forceRefresh && !qualityOverride) {
-    const cachedUrl = getCachedTrackUrl(idStr);
-    if (cachedUrl) return { streamUrl: cachedUrl };
+    let local = getCachedTrackStream(idStr, requireLiberty);
+    if (local && local.isLiberty === undefined && needsLibertyLookup(idStr)) {
+      // Check the catalogue before using a legacy cache with unknown provenance.
+      await YandexClient.getLibertyList();
+      local = getCachedTrackStream(idStr, requireLiberty);
+    }
+    if (local) return local;
   }
-  const cacheKey = qualityOverride ? `${idStr}:${qualityOverride}` : idStr;
+  const needsLiberty = parseInt(qualityOverride, 10) !== 1000 &&
+    (requireLiberty || YandexClient.isKnownLibertyTrack(idStr));
+  const cacheKey = `${idStr}:${qualityOverride || ''}${needsLiberty ? ':liberty' : ''}`;
   const cached = streamCache.get(cacheKey);
   streamCache.delete(cacheKey);
   if (!forceRefresh && cached) {
     streamCache.set(cacheKey, cached);
     return cached;
   }
-  const p = YandexClient.getStreamUrl(idStr, state.token, qualityOverride).then(data => {
+  const p = YandexClient.getStreamUrl(idStr, state.token, qualityOverride, needsLiberty).then(data => {
     if (!data?.streamUrl) throw new Error('No track stream URL');
     return data;
   });
@@ -897,7 +904,7 @@ async function preloadNextTrack() {
     if (!nextTrack || !nextTrack.id) return;
     const nextId = String(nextTrack.id);
 
-    if (preloadedTrack?.id === nextId && preloadedTrack.streamUrl) {
+    if (preloadedTrack?.id === nextId && preloadedTrack.streamUrl && canUsePreloadedTrack(preloadedTrack, nextTrack.isLiberty)) {
       return;
     }
 
@@ -939,9 +946,10 @@ async function preloadNextTrack() {
     const player = preloadPlayer;
 
     preloadPromise = (async () => {
-      const data = await fetchTrackStream(nextId);
+      const data = await fetchTrackStream(nextId, false, null, nextTrack.isLiberty);
       if (data?.streamUrl && preloadedTrack === trackInfo && preloadPlayer === player) {
         trackInfo.streamUrl = data.streamUrl;
+        trackInfo.isLibertySource = data.isLiberty === true;
         player.src = data.streamUrl;
         player.load();
       }
@@ -985,7 +993,8 @@ function checkAndTriggerCrossfade() {
   const remaining = activePlayer.duration - activePlayer.currentTime;
   if (remaining <= crossfadeSec && remaining > 0.4) {
     const nextTrack = getNextTrack();
-    if (preloadedTrack?.streamUrl && preloadedTrack.id === String(nextTrack?.id) && preloadPlayer.readyState >= 2) {
+    if (preloadedTrack?.streamUrl && preloadedTrack.id === String(nextTrack?.id) && preloadPlayer.readyState >= 2 &&
+        canUsePreloadedTrack(preloadedTrack, nextTrack?.isLiberty)) {
       startCrossfade(remaining);
     }
   }
@@ -1203,6 +1212,9 @@ async function playPrev() {
 
 function playQueueTrack(track) {
   if (!track) return;
+  if (track.offlineUrl && isOutdatedLibertyCache(track)) {
+    return downloadTrackToDevice(track, track.artists, track.id, true);
+  }
   
   let artist = 'Unknown';
   if (typeof track.artists === 'string') {
@@ -1256,14 +1268,18 @@ function isActiveAudioPlaying() {
     activePlayer.readyState >= activePlayer.HAVE_FUTURE_DATA;
 }
 
-async function playOnlineTrack(id, requestId) {
+function canUsePreloadedTrack(track, requireLiberty) {
+  return track.isLibertySource || !(requireLiberty || YandexClient.isKnownLibertyTrack(track.id));
+}
+
+async function playOnlineTrack(id, requestId, requireLiberty) {
   for (const refresh of [false, true]) {
     try {
       const stagedTrack = preloadedTrack;
       if (!refresh && stagedTrack?.id === id) {
         if (!stagedTrack.streamUrl && preloadPromise) await preloadPromise;
         if (requestId !== playbackRequestId) return;
-        if (preloadedTrack === stagedTrack && stagedTrack.streamUrl) {
+        if (preloadedTrack === stagedTrack && stagedTrack.streamUrl && canUsePreloadedTrack(stagedTrack, requireLiberty)) {
           [activePlayer, preloadPlayer] = [preloadPlayer, activePlayer];
           preloadedTrack = null;
           preloadPromise = null;
@@ -1273,7 +1289,7 @@ async function playOnlineTrack(id, requestId) {
       }
 
       clearPreloadedTrack();
-      const data = await fetchTrackStream(id, refresh);
+      const data = await fetchTrackStream(id, refresh, null, requireLiberty);
       if (requestId !== playbackRequestId) return;
       activePlayer.src = data.streamUrl;
       await activePlayer.play();
@@ -1318,7 +1334,7 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
       }
       await activePlayer.play();
     } else {
-      await playOnlineTrack(idStr, requestId);
+      await playOnlineTrack(idStr, requestId, isLiberty || rawTrack?.isLiberty);
     }
   } catch (error) {
     if (requestId !== playbackRequestId || error?.name === 'AbortError' || isActiveAudioPlaying()) return;
@@ -1363,9 +1379,19 @@ function pausePlayback() {
   }
 }
 
-function resumePlayback() {
+async function resumePlayback() {
   const track = state.currentTrack;
   if (!track) return;
+  const requestId = playbackRequestId;
+  if (track.track?.toCache && track.track.isLiberty === undefined && needsLibertyLookup(track.id)) {
+    await YandexClient.getLibertyList();
+    if (requestId !== playbackRequestId || state.currentTrack !== track) return;
+  }
+  if (isOutdatedLibertyCache(track.track)) {
+    const replacement = getCachedTrackStream(track.id, true);
+    if (replacement) return playDownloadedTrack(track.id, replacement.fileName);
+    return downloadTrackToDevice(track, track.artist, track.id, true);
+  }
   if (state.queueMode === 'downloads' && track.track?.offlineFileName &&
       Array.isArray(state.queue) && !isCurrentDownloadInQueue()) {
     if (state.queue.length) return playNext();
@@ -1373,7 +1399,6 @@ function resumePlayback() {
     return;
   }
   const player = activePlayer;
-  const requestId = playbackRequestId;
   const offlineUrl = track.track?.offlineUrl || (isOfflineAudioUrl(player.src) ? player.src : '');
   const target = pendingOfflineSeek?.track === track ? pendingOfflineSeek.position : null;
   const reopen = () => playTrack(track.id, track.title, track.artist, track.cover, track.explicit,
@@ -1814,7 +1839,7 @@ function restorePlaybackState() {
     if (restoredDownload) return;
     // Restore only if the user has not selected something else in the meantime.
     const requestId = playbackRequestId;
-    fetchTrackStream(track.id).then(data => {
+    fetchTrackStream(track.id, false, null, track.isLiberty).then(data => {
       if (requestId === playbackRequestId && data?.streamUrl) {
         activePlayer.src = data.streamUrl;
         activePlayer.currentTime = savedTime;
@@ -3343,16 +3368,19 @@ function renderDownloadedTracks() {
     list.innerHTML = '<div class="empty-state"><i class="bi bi-download"></i><p>\u0417\u0434\u0435\u0441\u044c \u043f\u043e\u044f\u0432\u044f\u0442\u0441\u044f \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043d\u044b\u0435 \u0442\u0440\u0435\u043a\u0438</p></div>';
     return;
   }
-  list.innerHTML = tracks.map(track =>
-    '<div class="track-item downloaded-track-item" data-track-id="' + escapeHtml(track.id) + '" data-file-name="' + escapeHtml(track.fileName) + '">' +
+  list.innerHTML = tracks.map(track => {
+    const outdated = isOutdatedLibertyCache(track);
+    const playLabel = outdated ? 'Обновить кэш' : 'Воспроизвести';
+    const playIcon = outdated ? 'bi-arrow-clockwise' : 'bi-play-circle-fill';
+    return '<div class="track-item downloaded-track-item" data-track-id="' + escapeHtml(track.id) + '" data-file-name="' + escapeHtml(track.fileName) + '">' +
       '<img src="' + escapeHtml(track.coverUri || PLACEHOLDER_COVER) + '" alt="" loading="lazy" onerror="this.src=\'favicon.png\'">' +
       '<div class="track-info"><div class="track-title">' + escapeHtml(track.title || '\u041d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0439 \u0442\u0440\u0435\u043a') + '</div>' +
       '<div class="track-artist">' + escapeHtml(track.artist || '\u041d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0439 \u0430\u0440\u0442\u0438\u0441\u0442') +
-      (track.toCache ? ' (\u043a\u044d\u0448)' : '') + '</div></div>' +
-      '<button type="button" class="downloaded-track-action" data-action="play" aria-label="\u0412\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0441\u0442\u0438"><i class="bi bi-play-circle-fill"></i></button>' +
+      (outdated ? ' · Обновить версию Liberty' : track.toCache ? ' (кэш)' : '') + '</div></div>' +
+      '<button type="button" class="downloaded-track-action" data-action="play" aria-label="' + playLabel + '"><i class="bi ' + playIcon + '"></i></button>' +
       '<button type="button" class="downloaded-track-action" data-action="delete" aria-label="\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0443"><i class="bi bi-trash3"></i></button>' +
-    '</div>'
-  ).join('');
+    '</div>';
+  }).join('');
   list.querySelectorAll('.downloaded-track-item').forEach(row => {
     const trackId = row.dataset.trackId;
     const fileName = row.dataset.fileName;
@@ -3365,14 +3393,14 @@ function getDownloadedQueue() {
   const bridge = window.AndroidBridge;
   if (typeof bridge?.getDownloadedTrackUrl !== 'function') return [];
   return getDownloadedTrackRegistry().flatMap(track => {
-    if (!track?.id || !track.fileName || cacheFilesToClear.has(track.fileName)) return [];
+    if (!track?.id || !track.fileName || cacheFilesToClear.has(track.fileName) || isOutdatedLibertyCache(track)) return [];
     try {
       const offlineUrl = bridge.getDownloadedTrackUrl(track.fileName);
       if (!offlineUrl) return [];
       return [{
         id: String(track.id), title: track.title, artists: track.artist || '', offlineUrl,
         offlineFileName: track.fileName, coverUri: track.coverUri || PLACEHOLDER_COVER,
-        explicit: false, isLiberty: false
+        explicit: false, isLiberty: track.isLiberty, toCache: track.toCache
       }];
     } catch (_) {
       return [];
@@ -3396,15 +3424,27 @@ function removeUnavailableDownloads(files) {
   state.queue = state.queue.filter(track => !isMissing(track));
 }
 
-function playDownloadedTrack(trackId, fileName) {
+let downloadedSelectionId = 0;
+async function playDownloadedTrack(trackId, fileName) {
   const bridge = window.AndroidBridge;
   if (!bridge || typeof bridge.getDownloadedTrackUrl !== 'function') {
     showToast('\u041e\0444\043b\0430\0439\043d-\0432\043e\0441\043f\0440\043e\0438\0437\0432\0435\0434\0435\043d\0438\0435 \0434\043e\0441\0442\0443\043f\043d\043e \0432 \043f\0440\0438\043b\043e\0436\0435\u043d\u0438\u0438', 'bi-exclamation-circle');
     return;
   }
+  const selection = ++downloadedSelectionId;
   const current = state.currentTrack;
-  if (state.queueMode === 'downloads' && String(current?.id) === String(trackId) &&
-      current.track?.offlineFileName === fileName) {
+  const sameDownload = state.queueMode === 'downloads' && String(current?.id) === String(trackId) &&
+    current.track?.offlineFileName === fileName;
+  const record = sameDownload ? current.track : getDownloadedTrackRegistry().find(track => track?.fileName === fileName);
+  if (record?.toCache && record.isLiberty === undefined && needsLibertyLookup(trackId)) {
+    const requestId = playbackRequestId;
+    await YandexClient.getLibertyList();
+    if (selection !== downloadedSelectionId || requestId !== playbackRequestId) return;
+  }
+  if (isOutdatedLibertyCache(record)) {
+    return downloadTrackToDevice({ ...record, isLiberty: true }, record.artist, trackId, true);
+  }
+  if (sameDownload) {
     if (activePlayer.paused || activePlayer.error) return resumePlayback();
     return;
   }
@@ -3755,18 +3795,27 @@ function refreshAudioCacheUsage(preserveFile = '') {
   return evicted;
 }
 
-function getCachedTrackUrl(trackId) {
+function needsLibertyLookup(trackId) {
+  return navigator.onLine !== false && !YandexClient.isKnownLibertyTrack(trackId) && !YandexClient.knownLibertyIds?.size;
+}
+
+function isOutdatedLibertyCache(record, requireLiberty = false) {
+  return Boolean(record?.toCache && !record.isLiberty &&
+    (requireLiberty || YandexClient.isKnownLibertyTrack(record.id)));
+}
+
+function getCachedTrackStream(trackId, requireLiberty = false) {
   const bridge = window.AndroidBridge;
-  if (typeof bridge?.getDownloadedTrackUrl !== 'function') return '';
+  if (typeof bridge?.getDownloadedTrackUrl !== 'function') return null;
   for (const track of getDownloadedTrackRegistry()) {
     if (!track?.toCache || !track.fileName || cacheFilesToClear.has(track.fileName) ||
-        String(track.id) !== String(trackId)) continue;
+        String(track.id) !== String(trackId) || isOutdatedLibertyCache(track, requireLiberty)) continue;
     try {
-      const url = bridge.getDownloadedTrackUrl(track.fileName);
-      if (url) return url;
+      const streamUrl = bridge.getDownloadedTrackUrl(track.fileName);
+      if (streamUrl) return { streamUrl, fileName: track.fileName, isLiberty: track.isLiberty };
     } catch (_) {}
   }
-  return '';
+  return null;
 }
 
 function cacheCurrentLikedTrack() {
@@ -3817,15 +3866,6 @@ function isTrackDownloaded(trackId, artist, title, downloadedTrackIds) {
   ) === '1');
 }
 
-function hasDownloadedVariant(trackId, toCache) {
-  if (toCache && typeof window.AndroidBridge?.getDownloadedTrackUrl === 'function') {
-    return Boolean(getCachedTrackUrl(trackId));
-  }
-  return getDownloadedTrackRegistry().some(item =>
-    String(item.id) === String(trackId) && Boolean(item.toCache) === Boolean(toCache)
-  );
-}
-
 function setDownloadButtonsProgress(percent, active) {
   ['as-btn-download', 'as-btn-download-cache'].forEach((id) => {
     const button = document.getElementById(id);
@@ -3856,14 +3896,26 @@ window.onTrackDownloadProgress = function(fileName, percent, done, error) {
       return;
     }
 
-    const records = getDownloadedTrackRegistry().filter(item =>
-      item && !(String(item.id) === track.id && (item.fileName === fileName || (track.toCache && item.toCache)))
-    );
+    const previous = getDownloadedTrackRegistry();
+    const sameTrack = item => String(item.id) === track.id &&
+      (item.fileName === fileName || (track.toCache && item.toCache));
+    const records = previous.filter(item => item && !sameTrack(item));
+    const replacedCacheFiles = new Set(previous.filter(item =>
+      item?.toCache && item.fileName && item.fileName !== fileName && sameTrack(item)
+    ).map(item => item.fileName));
     records.unshift({ ...track, fileName, completedAt: Date.now(), ...(autoCache ? { autoCache: true } : {}) });
     try {
       localStorage.setItem(DOWNLOADED_TRACKS_KEY, JSON.stringify(records));
       localStorage.setItem(downloadStorageKey(fileName), '1');
       localStorage.setItem(`ym_downloaded_track:${track.id}`, '1');
+      if (replacedCacheFiles.size) {
+        for (const name of replacedCacheFiles) {
+          cacheFilesToClear.add(name);
+          localStorage.removeItem(downloadStorageKey(name));
+        }
+        savePendingCacheClear();
+        removeUnavailableDownloads(replacedCacheFiles);
+      }
     } catch (storageError) {
       ylogError('DOWNLOAD', `could not save download record track=${track.id}: ${storageError?.name || 'Error'}`);
     }
@@ -3914,7 +3966,10 @@ async function enqueueTrackDownload(track, artistName, trackId, toCache, autoCac
   if (!trackId || !state.token) return false;
   const bridge = window.AndroidBridge;
   if (typeof bridge?.downloadTrack !== 'function') return false;
-  if (hasDownloadedVariant(trackId, toCache)) return true;
+  if (toCache && getCachedTrackStream(trackId, true)) return true;
+  if (!toCache && getDownloadedTrackRegistry().some(item => item && String(item.id) === String(trackId) && !item.toCache)) {
+    return true;
+  }
   const activeKey = downloadVariantKey(trackId, toCache);
   if (activeDownloadIds.has(activeKey)) return true;
   activeDownloadIds.add(activeKey);
@@ -3923,10 +3978,18 @@ async function enqueueTrackDownload(track, artistName, trackId, toCache, autoCac
   let fileName;
   let accepted = false;
   try {
-    // User downloads are lossless FLAC; the private cache deliberately uses
-    // 320 kbps MP3 to avoid consuming excessive storage.
-    const downloadQuality = toCache ? 'nq' : 'lossless';
-    const downloadInfo = await YandexClient.getDownloadInfo(trackId, state.token, downloadQuality);
+    // Match playback for cached tracks. Files exported to Music keep using
+    // Yandex's lossless download endpoint.
+    const libertyUrl = toCache ? YandexClient.getLibertyUrl(trackId, await YandexClient.getLibertyList()) : '';
+    const isLiberty = Boolean(libertyUrl);
+    if (toCache) {
+      if (clearGeneration !== cacheClearGeneration) return false;
+      if (!isLiberty && (track.isLiberty || track.track?.isLiberty || YandexClient.isKnownLibertyTrack(trackId))) return false;
+      if (getCachedTrackStream(trackId, isLiberty)) return true;
+    }
+    const downloadInfo = isLiberty
+      ? { url: libertyUrl, codec: 'mp3', keyBase64: '' }
+      : await YandexClient.getDownloadInfo(trackId, state.token, toCache ? 'nq' : 'lossless');
     if (toCache && clearGeneration !== cacheClearGeneration) return false;
     if (autoCache && (!autoCacheEnabled || !state.likedTrackIds.has(String(trackId)))) return false;
 
@@ -3943,10 +4006,10 @@ async function enqueueTrackDownload(track, artistName, trackId, toCache, autoCac
     const artist = artistName || (typeof track.artists === 'string' ? track.artists : '') || '';
     if (autoCache) {
       const encodedId = encodeURIComponent(String(trackId)).replace(/\./g, '%2E');
-      fileName = `ym-auto-${encodedId}.${ext}`;
+      fileName = `ym-auto-${encodedId}${isLiberty ? '~liberty' : ''}.${ext}`;
     } else {
       const baseName = buildDownloadFileName(artist, title, ext, trackId);
-      fileName = toCache ? baseName.replace(/(\.[^.]+)$/, ' [cache]$1') : baseName;
+      fileName = toCache ? baseName.replace(/(\.[^.]+)$/, isLiberty ? ' [cache Liberty]$1' : ' [cache]$1') : baseName;
     }
     let coverUri = track.coverUri || track.cover || track.track?.coverUri ||
       track.track?.cover || track.track?.albums?.[0]?.coverUri || '';
@@ -3960,6 +4023,7 @@ async function enqueueTrackDownload(track, artistName, trackId, toCache, autoCac
       artist: String(artist),
       coverUri,
       mime,
+      isLiberty,
       toCache: Boolean(toCache),
       clearGeneration,
       autoCache

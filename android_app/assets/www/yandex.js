@@ -193,23 +193,65 @@ const YandexClient = {
   CLIENT_SECRET: '53bc75238f0c4d08a118e51fe9203300',
   libertyCache: null,
   libertyCacheTime: 0,
+  libertyLoading: null,
+  knownLibertyIds: null,
   cachedUid: null,
 
+  getLibertyUrl(trackId, tracks = this.libertyCache) {
+    const url = tracks?.[String(trackId)];
+    return typeof url === 'string' && url.startsWith('https://') ? url : '';
+  },
+
+  isKnownLibertyTrack(trackId) {
+    if (!this.knownLibertyIds) {
+      try {
+        const ids = JSON.parse(localStorage.getItem('ym_liberty_track_ids') || '[]');
+        this.knownLibertyIds = new Set(Array.isArray(ids) ? ids : []);
+      } catch (_) {
+        this.knownLibertyIds = new Set();
+      }
+    }
+    return this.knownLibertyIds.has(String(trackId));
+  },
+
   async getLibertyList() {
-    const now = Date.now();
-    if (this.libertyCache && now - this.libertyCacheTime < 60000) {
+    if (this.libertyCache && Date.now() - this.libertyCacheTime < 60000) {
       return this.libertyCache;
     }
+    if (this.libertyLoading) return this.libertyLoading;
+    this.libertyLoading = this.fetchLibertyList();
+    try {
+      return await this.libertyLoading;
+    } finally {
+      this.libertyLoading = null;
+    }
+  },
+
+  async fetchLibertyList() {
     const urls = [
       'https://cdn.jsdelivr.net/gh/gagayhhad-tech/ym-liberty-db@main/list.json',
       'https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/refs/heads/main/list.json'
     ];
     for (const url of urls) {
       try {
-        const res = await fetch(url);
-        const data = await res.json();
-        this.libertyCache = data.tracks ? data.tracks : data;
-        this.libertyCacheTime = now;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        let data;
+        try {
+          const res = await fetch(url, { signal: controller.signal });
+          if (!res.ok) continue;
+          data = await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+        const tracks = data?.tracks || data;
+        if (!tracks || typeof tracks !== 'object' || Array.isArray(tracks)) continue;
+        const ids = Object.keys(tracks).filter(id => this.getLibertyUrl(id, tracks));
+        if (!ids.length) continue;
+        this.libertyCache = tracks;
+        this.libertyCacheTime = Date.now();
+        this.knownLibertyIds = new Set(ids);
+        try { localStorage.setItem('ym_liberty_track_ids', JSON.stringify(ids)); } catch (_) {}
         return this.libertyCache;
       } catch (e) {}
     }
@@ -252,7 +294,7 @@ const YandexClient = {
     return status.uid;
   },
 
-  async getStreamUrl(trackId, token, qualityOverride = null) {
+  async getStreamUrl(trackId, token, qualityOverride = null, requireLiberty = false) {
     const idStr = String(trackId);
     const requestedQuality = qualityOverride ? parseInt(qualityOverride, 10) : null;
     yandexDiag(`stream start track=${idStr} local=${isLocal}`);
@@ -267,15 +309,14 @@ const YandexClient = {
     }
 
     // 1. Check Liberty DB
-    const libertyList = await this.getLibertyList();
     // Liberty DB contains MP3 links only. Never use one when the caller
     // explicitly requested lossless audio.
-    if (requestedQuality !== 1000 && libertyList && libertyList[idStr]) {
-      return {
-        trackId: idStr,
-        streamUrl: libertyList[idStr],
-        isLiberty: true
-      };
+    if (requestedQuality !== 1000) {
+      const libertyUrl = this.getLibertyUrl(idStr, await this.getLibertyList());
+      if (libertyUrl) return { trackId: idStr, streamUrl: libertyUrl, isLiberty: true };
+      if (requireLiberty || this.isKnownLibertyTrack(idStr)) {
+        throw new Error('Liberty stream unavailable');
+      }
     }
 
     // 2. Official Track Download Info
