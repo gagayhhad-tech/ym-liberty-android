@@ -398,6 +398,79 @@
     return-void
 .end method
 
+.method public openSystemAudioEffects()I
+    .registers 6
+    .annotation runtime Landroid/webkit/JavascriptInterface;
+    .end annotation
+
+    # Opens the system audio-effects panel for music (on Honor/Huawei this is
+    # where the vendor sound effects live). Returns 1 when that panel opened,
+    # 2 when only the general sound settings could be opened, 0 otherwise.
+    iget-object v3, p0, Lcom/ymliberty/app/AndroidBridge;->mContext:Landroid/content/Context;
+
+    :try_start_0
+    new-instance v0, Landroid/content/Intent;
+
+    const-string v1, "android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"
+
+    invoke-direct {v0, v1}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+
+    const-string v1, "android.media.extra.AUDIO_SESSION"
+
+    const/4 v2, 0x0
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+
+    const-string v1, "android.media.extra.CONTENT_TYPE"
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+
+    const-string v1, "android.media.extra.PACKAGE_NAME"
+
+    invoke-virtual {v3}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    const/high16 v1, 0x10000000
+
+    invoke-virtual {v0, v1}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+
+    invoke-virtual {v3, v0}, Landroid/content/Context;->startActivity(Landroid/content/Intent;)V
+
+    const/4 v0, 0x1
+
+    return v0
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :catch_0
+    :try_start_1
+    new-instance v0, Landroid/content/Intent;
+
+    const-string v1, "android.settings.SOUND_SETTINGS"
+
+    invoke-direct {v0, v1}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+
+    const/high16 v1, 0x10000000
+
+    invoke-virtual {v0, v1}, Landroid/content/Intent;->addFlags(I)Landroid/content/Intent;
+
+    invoke-virtual {v3, v0}, Landroid/content/Context;->startActivity(Landroid/content/Intent;)V
+
+    const/4 v0, 0x2
+
+    return v0
+    :try_end_1
+    .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_1
+
+    :catch_1
+    const/4 v0, 0x0
+
+    return v0
+.end method
+
 .method public getVersionName()Ljava/lang/String;
     .registers 4
     .annotation runtime Landroid/webkit/JavascriptInterface;
@@ -818,6 +891,12 @@
     return v0
 .end method
 
+# How far the page content reaches under the Android navigation bar, in CSS px
+# (dp). Whether the system already keeps the content above the bar depends on
+# the device/ROM (FLAG_LAYOUT_NO_LIMITS is honoured differently), and WebView's
+# env(safe-area-inset-bottom) does not include the nav bar. So measure the real
+# overlap: nav bar top vs. the bottom of android:id/content. 0 when the system
+# already pads the content, the full bar height when it is drawn underneath.
 .method public getNavBarInset()I
     .registers 7
     .annotation runtime Landroid/webkit/JavascriptInterface;
@@ -871,11 +950,13 @@
     goto :cond_nav_inset_measure
 
     :cond_nav_inset_legacy
+    # Stable insets ignore the keyboard (adjustResize) and transient bar state.
     invoke-virtual {v2}, Landroid/view/WindowInsets;->getStableInsetBottom()I
 
     move-result v2
 
     :cond_nav_inset_measure
+    # v2 = nav bar height (px). Content bottom in window coordinates -> v4.
     const v3, 0x1020002
 
     invoke-virtual {v0, v3}, Landroid/app/Activity;->findViewById(I)Landroid/view/View;
@@ -900,6 +981,7 @@
 
     add-int/2addr v5, v4
 
+    # Nav bar top = decor height - bar height; overlap = content bottom - that.
     invoke-virtual {v1}, Landroid/view/View;->getHeight()I
 
     move-result v4
@@ -942,6 +1024,10 @@
     return v0
 .end method
 
+# How far the page content reaches under the Android status bar, in CSS px
+# (dp). WebView's env(safe-area-inset-top) reports 0 on many devices, so the
+# top buttons ended up inside the status bar. Status bar height minus the top
+# of android:id/content in window coordinates; 0 when the system already pads.
 .method public getStatusBarInset()I
     .registers 7
     .annotation runtime Landroid/webkit/JavascriptInterface;
@@ -1000,6 +1086,7 @@
     move-result v2
 
     :cond_status_inset_measure
+    # v2 = status bar height (px). Overlap = bar height - content top.
     const v3, 0x1020002
 
     invoke-virtual {v0, v3}, Landroid/app/Activity;->findViewById(I)Landroid/view/View;
@@ -1054,6 +1141,7 @@
     return v0
 .end method
 
+# Hide (immersive sticky) or show the Android navigation bar.
 .method public setSystemNavHidden(Z)V
     .registers 5
     .annotation runtime Landroid/webkit/JavascriptInterface;

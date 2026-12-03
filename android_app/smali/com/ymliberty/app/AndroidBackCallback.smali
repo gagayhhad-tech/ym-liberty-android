@@ -20,6 +20,10 @@
 .end method
 
 # virtual methods
+# JS returns "true" when it consumed the back gesture (closed a modal, the full
+# player, or navigated a view back). Anything else sends the task to the
+# background instead of finishing the Activity: finish() destroyed the WebView
+# (onDestroy -> WebView.destroy()), so the next launch was a cold start.
 .method public onReceiveValue(Ljava/lang/Object;)V
     .registers 4
 

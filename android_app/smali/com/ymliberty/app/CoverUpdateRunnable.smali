@@ -8,15 +8,19 @@
 
 .field private final mService:Lcom/ymliberty/app/MediaPlaybackService;
 
+.field private final mUrl:Ljava/lang/String;
+
 # direct methods
-.method public constructor <init>(Lcom/ymliberty/app/MediaPlaybackService;Landroid/graphics/Bitmap;)V
-    .registers 3
+.method public constructor <init>(Lcom/ymliberty/app/MediaPlaybackService;Ljava/lang/String;Landroid/graphics/Bitmap;)V
+    .registers 4
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
     iput-object p1, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mService:Lcom/ymliberty/app/MediaPlaybackService;
 
-    iput-object p2, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mBitmap:Landroid/graphics/Bitmap;
+    iput-object p2, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mUrl:Ljava/lang/String;
+
+    iput-object p3, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mBitmap:Landroid/graphics/Bitmap;
 
     return-void
 .end method
@@ -29,9 +33,11 @@
 
     if-eqz v0, :cond_exit
 
-    iget-object v1, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mBitmap:Landroid/graphics/Bitmap;
+    iget-object v1, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mUrl:Ljava/lang/String;
 
-    invoke-virtual {v0, v1}, Lcom/ymliberty/app/MediaPlaybackService;->applyCoverBitmap(Landroid/graphics/Bitmap;)V
+    iget-object v2, p0, Lcom/ymliberty/app/CoverUpdateRunnable;->mBitmap:Landroid/graphics/Bitmap;
+
+    invoke-virtual {v0, v1, v2}, Lcom/ymliberty/app/MediaPlaybackService;->applyCoverBitmap(Ljava/lang/String;Landroid/graphics/Bitmap;)V
 
     :cond_exit
     return-void

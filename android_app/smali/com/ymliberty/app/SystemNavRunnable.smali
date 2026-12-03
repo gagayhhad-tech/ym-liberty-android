@@ -3,10 +3,15 @@
 .implements Ljava/lang/Runnable;
 .source "SystemNavRunnable.java"
 
+# Shows or hides the Android navigation bar (Back / Home / Recents). Hidden
+# mode is "immersive sticky": a swipe from the bottom edge brings the bar back
+# temporarily as an overlay, then it hides again. Must run on the UI thread.
 
+# instance fields
 .field private final mActivity:Landroid/app/Activity;
 .field private final mHide:Z
 
+# direct methods
 .method public constructor <init>(Landroid/app/Activity;Z)V
     .registers 3
 
@@ -19,6 +24,7 @@
     return-void
 .end method
 
+# virtual methods
 .method public run()V
     .registers 5
 
@@ -41,6 +47,7 @@
 
     if-lt v2, v3, :cond_legacy
 
+    # API 30+: WindowInsetsController
     invoke-virtual {v0}, Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 
     move-result-object v0
@@ -53,6 +60,7 @@
 
     if-eqz v1, :cond_show_30
 
+    # BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     const/4 v3, 0x2
 
     invoke-interface {v0, v3}, Landroid/view/WindowInsetsController;->setSystemBarsBehavior(I)V
@@ -77,6 +85,7 @@
 
     if-eqz v1, :cond_apply_legacy
 
+    # HIDE_NAVIGATION | LAYOUT_HIDE_NAVIGATION | LAYOUT_STABLE | IMMERSIVE_STICKY
     const/16 v2, 0x1302
 
     :cond_apply_legacy
