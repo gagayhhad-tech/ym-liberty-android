@@ -92,6 +92,7 @@
     return-void
 
     :cond_fallback
+    # Minimise like the Home button instead of finishing the Activity.
     const/4 v0, 0x1
 
     invoke-virtual {p0, v0}, Landroid/app/Activity;->moveTaskToBack(Z)Z
@@ -112,6 +113,9 @@
 
     :cond_go
     :try_start_0
+    # Return a JS boolean: evaluateJavascript hands results back JSON-encoded,
+    # so the old string 'true' arrived as "\"true\"" and never matched in
+    # AndroidBackCallback — every back gesture closed the app.
     const-string v1, "typeof window.handleAndroidBack === \'function\' ? !!window.handleAndroidBack() : false"
 
     new-instance v2, Lcom/ymliberty/app/AndroidBackCallback;

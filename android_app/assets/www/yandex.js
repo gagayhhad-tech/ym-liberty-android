@@ -466,22 +466,27 @@ const YandexClient = {
     };
   },
 
-  async getVibe(token, queueTrackId, station = 'user:onyourwave') {
-    const queueParam = queueTrackId ? `&queue=${encodeURIComponent(queueTrackId)}` : '';
-    const cleanStation = station || 'user:onyourwave';
-    if (isLocal) {
-      const res = await fetch(`/api/vibe?token=${encodeURIComponent(token || '')}&station=${encodeURIComponent(cleanStation)}${queueParam}`);
-      return res.json();
-    }
+  // ---- My Wave through Rotor sessions ----------------------------------------
+  // The official app builds My Wave as a radio session whose seeds combine the
+  // station with the wave settings: activity (activity:workout), character
+  // (settingDiversity:discover), mood (settingMoodEnergy:calm) and language
+  // (settingLanguage:russian). The old per-station endpoint only knows mood,
+  // diversity and language and cannot take an activity, so My Wave goes through
+  // a session first and falls back to the station endpoint if that fails.
+  //
+  // Extra seeds for My Wave; set by the app whenever the wave settings change.
+  waveSeeds: [],
+  // Optional () => [trackIds] of tracks the app already has, so the session
+  // does not hand them out again.
+  waveQueueProvider: null,
+  _waveSession: null, // { id, key, token }
 
-    const url = `https://api.music.yandex.net/rotor/station/${cleanStation}/tracks?settings2=true${queueParam}`;
-    const [res, libertyTracks] = await Promise.all([
-      fetch(url, { headers: this.getHeaders(token) }),
-      this.getLibertyList()
-    ]);
-    const data = await res.json();
-    const seq = data.result?.sequence || [];
-    const tracks = seq.filter(t => t.track && t.track.title !== 'Музыкальное Upgrade').map(t => {
+  resetWaveSession() {
+    this._waveSession = null;
+  },
+
+  _mapRotorSequence(seq, libertyTracks) {
+    return (seq || []).filter(t => t.track && t.track.title !== 'Музыкальное Upgrade').map(t => {
       const tr = t.track;
       const cover = tr.coverUri
         ? 'https://' + tr.coverUri.replace('%%', '400x400')
@@ -500,10 +505,168 @@ const YandexClient = {
         track: tr
       };
     });
+  },
+
+  async _waveSessionBatch(token, seeds, queueIds) {
+    const key = seeds.join('|');
+    const headers = { ...this.getHeaders(token), 'Content-Type': 'application/json' };
+    const current = this._waveSession;
+    const sameSession = !!(current && current.key === key && current.token === token);
+    // `queue` tells the session which tracks we already have. The app's own
+    // queue is not enough: refills may ask for several batches in a row before
+    // any of them is queued, and without the ids it was just handed the session
+    // answers with the same batch again.
+    const ids = [];
+    const seenIds = new Set();
+    [...(sameSession ? current.received : []), ...(queueIds || [])].forEach(id => {
+      if (id === null || id === undefined || id === '') return;
+      const k = String(id);
+      if (seenIds.has(k)) return;
+      seenIds.add(k);
+      ids.push(k);
+    });
+    const queue = ids.slice(-100);
+    if (sameSession) {
+      try {
+        const res = await fetch(`https://api.music.yandex.net/rotor/session/${encodeURIComponent(current.id)}/tracks`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ queue })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const result = data && data.result;
+          if (result && !result.unknownSession && !result.terminated && (result.sequence || []).length > 0) {
+            this._rememberSessionTracks(result);
+            return result;
+          }
+          if (typeof ylogError === 'function') {
+            ylogError('WAVE', `session tracks unusable: unknown=${!!(result && result.unknownSession)} terminated=${!!(result && result.terminated)} seq=${(result && result.sequence || []).length} body=${JSON.stringify(data).slice(0, 300)}`);
+          }
+        } else if (typeof ylogError === 'function') {
+          let body = '';
+          try { body = (await res.text()).slice(0, 300); } catch (_) {}
+          ylogError('WAVE', `session tracks HTTP ${res.status} queue=${queue.length} body=${body}`);
+        }
+      } catch (e) {
+        console.warn('Rotor session tracks failed, starting a new session:', e);
+        if (typeof ylogError === 'function') ylogError('WAVE', `session tracks error: ${e && e.message}`);
+      }
+    }
+    const res = await fetch('https://api.music.yandex.net/rotor/session/new', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ seeds, queue, includeTracksInResponse: true })
+    });
+    if (!res.ok) throw new Error(`rotor session/new HTTP ${res.status}`);
+    const data = await res.json();
+    const result = data && data.result;
+    if (!result || !result.radioSessionId) throw new Error('rotor session/new returned no session');
+    this._waveSession = { id: result.radioSessionId, key, token, received: [] };
+    this._rememberSessionTracks(result);
+    return result;
+  },
+
+  _rememberSessionTracks(result) {
+    const session = this._waveSession;
+    if (!session) return;
+    (result && result.sequence || []).forEach(item => {
+      const id = item && item.track && item.track.id;
+      if (id !== undefined && id !== null) session.received.push(String(id));
+    });
+    if (session.received.length > 200) session.received.splice(0, session.received.length - 200);
+  },
+
+  // Available wave settings, as the official app shows them. Returns
+  // { activity, diversity, moodEnergy, language }: lists of { seed, name },
+  // or null when the endpoint is unavailable.
+  async getWaveSettings(token) {
+    if (isLocal || !token) return null;
+    try {
+      const res = await fetch('https://api.music.yandex.net/rotor/wave/settings?seeds=user%3Aonyourwave', {
+        headers: { ...this.getHeaders(token), 'Accept-Language': 'ru' }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const result = data && data.result;
+      if (!result) return null;
+      const out = { activity: [], diversity: [], moodEnergy: [], language: [] };
+      for (const block of result.blocks || []) {
+        if (block && block.type && block.type !== 'contexts') continue;
+        for (const raw of block.items || []) {
+          const item = raw && raw.station ? raw.station : raw;
+          const id = item && item.id;
+          if (!id || !id.type || !id.tag || !item.name) continue;
+          if (id.type === 'user') continue;
+          out.activity.push({ seed: `${id.type}:${id.tag}`, name: item.name });
+        }
+      }
+      const restrictions = result.settingRestrictions || {};
+      const prefix = { diversity: 'settingDiversity', moodEnergy: 'settingMoodEnergy', language: 'settingLanguage' };
+      for (const key of ['diversity', 'moodEnergy', 'language']) {
+        for (const v of (restrictions[key] && restrictions[key].possibleValues) || []) {
+          if (!v || v.unspecified || !v.name) continue;
+          if (['all', 'default', 'any'].includes(String(v.value))) continue;
+          out[key].push({ seed: v.serializedSeed || `${prefix[key]}:${v.value}`, name: v.name });
+        }
+      }
+      return out;
+    } catch (e) {
+      console.warn('Wave settings unavailable:', e);
+      return null;
+    }
+  },
+
+  async getVibe(token, queueTrackId, station = 'user:onyourwave') {
+    const queueParam = queueTrackId ? `&queue=${encodeURIComponent(queueTrackId)}` : '';
+    const cleanStation = station || 'user:onyourwave';
+    if (isLocal) {
+      const res = await fetch(`/api/vibe?token=${encodeURIComponent(token || '')}&station=${encodeURIComponent(cleanStation)}${queueParam}`);
+      return res.json();
+    }
+
+    if (cleanStation === 'user:onyourwave' && token) {
+      try {
+        const seeds = ['user:onyourwave', ...(this.waveSeeds || [])];
+        let queueIds = [];
+        try { queueIds = typeof this.waveQueueProvider === 'function' ? (this.waveQueueProvider() || []) : []; } catch (_) {}
+        if (queueTrackId && !queueIds.map(String).includes(String(queueTrackId))) queueIds.push(queueTrackId);
+        const [result, libertyList] = await Promise.all([
+          this._waveSessionBatch(token, seeds, queueIds),
+          this.getLibertyList()
+        ]);
+        const sessionSeq = result.sequence || [];
+        const sessionTracks = this._mapRotorSequence(sessionSeq, libertyList);
+        if (typeof ylog === 'function') {
+          ylog('WAVE', `rotor session ${this._waveSession && this._waveSession.id} seeds=[${seeds.join(', ')}] tracks=${sessionTracks.length} first="${sessionTracks[0] ? sessionTracks[0].artists + ' - ' + sessionTracks[0].title : ''}"`);
+        }
+        if (sessionTracks.length > 0) {
+          return { shadowbanned: false, tracks: sessionTracks, batchId: result.batchId, viaSession: true };
+        }
+      } catch (e) {
+        console.warn('Rotor session unavailable, using the station endpoint:', e);
+        if (typeof ylogError === 'function') ylogError('WAVE', `rotor session failed, station fallback: ${e && e.message}`);
+        this._waveSession = null;
+      }
+    }
+
+    const url = `https://api.music.yandex.net/rotor/station/${cleanStation}/tracks?settings2=true${queueParam}`;
+    const [res, libertyTracks] = await Promise.all([
+      fetch(url, { headers: this.getHeaders(token) }),
+      this.getLibertyList()
+    ]);
+    const data = await res.json();
+    const seq = data.result?.sequence || [];
+    const tracks = this._mapRotorSequence(seq, libertyTracks);
     return {
       shadowbanned: tracks.length === 0 && seq.length > 0,
       tracks,
-      batchId: data.result?.batchId
+      batchId: data.result?.batchId,
+      // Last playable track of the raw Rotor sequence. The client asks the
+      // station to continue AFTER this id instead of after the currently
+      // playing track, otherwise Rotor keeps returning the same batch
+      // (the wave "loops").
+      lastTrackId: tracks.length ? tracks[tracks.length - 1].id : null
     };
   },
 
@@ -515,6 +678,29 @@ const YandexClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, batchId, trackId, type, duration, station: cleanStation, trackLengthSeconds })
       });
+    }
+
+    const session = this._waveSession;
+    if (cleanStation === 'user:onyourwave' && session && session.token === token) {
+      const event = { type, timestamp: new Date().toISOString() };
+      if (type !== 'radioStarted') event.trackId = String(trackId);
+      if (type === 'trackFinished' || type === 'skip') {
+        event.totalPlayedSeconds = duration !== undefined ? duration : 0;
+      }
+      try {
+        const res = await fetch(`https://api.music.yandex.net/rotor/session/${encodeURIComponent(session.id)}/feedback`, {
+          method: 'POST',
+          headers: { ...this.getHeaders(token), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event, batchId: batchId || undefined, from: 'mobile-radio-user-onyourwave' })
+        });
+        if (res.ok) {
+          if (typeof ylog === 'function') ylog('WAVE', `session feedback ${type} ${trackId || ''} ok`);
+          return res;
+        }
+        if (typeof ylogError === 'function') ylogError('WAVE', `session feedback ${type} HTTP ${res.status}`);
+      } catch (e) {
+        console.warn('Rotor session feedback failed:', e);
+      }
     }
 
     const body = {
@@ -542,7 +728,7 @@ const YandexClient = {
     });
   },
 
-  async setVibeSettings(moodEnergy = 'all', diversity = 'default', token) {
+  async setVibeSettings(moodEnergy = 'all', diversity = 'default', token, language = 'any') {
     if (!token) return { success: false };
     if (isLocal) {
       try {
@@ -568,6 +754,7 @@ const YandexClient = {
         body: JSON.stringify({
           moodEnergy: moodEnergy || 'all',
           diversity: diversity || 'default',
+          language: language || 'any',
           type: 'rotor'
         })
       });
@@ -621,12 +808,18 @@ const YandexClient = {
       return res.json();
     }
 
+    const headers = this.getHeaders(token);
     const [res, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/artists/${artistId}/brief-info`, { headers: this.getHeaders(token) }),
+      fetch(`https://api.music.yandex.net/artists/${artistId}/brief-info`, { headers }),
       this.getLibertyList()
     ]);
     const data = await res.json();
     const artist = data.result?.artist || {};
+
+    // `brief-info` only returns the top 10 tracks in `popularTracks`; the
+    // artist page immediately replaces them with the first page of
+    // YandexClient.getArtistTracks(), which lists the whole discography in
+    // the same order of popularity and pages in more on demand.
     const popularTracks = (data.result?.popularTracks || []).map(t => {
       const cover = t.coverUri
         ? 'https://' + t.coverUri.replace('%%', '400x400')
@@ -667,14 +860,55 @@ const YandexClient = {
     }));
 
     const artistCover = artist.cover?.uri ? 'https://' + artist.cover.uri.replace('%%', '1000x1000') : '';
+    // brief-info carries every artist photo in allCovers; artist.cover is just
+    // the first of them.
+    const photos = [];
+    (data.result?.allCovers || []).forEach(c => {
+      if (!c || !c.uri) return;
+      const url = 'https://' + c.uri.replace('%%', '1000x1000');
+      if (!photos.includes(url)) photos.push(url);
+    });
+    if (artistCover && !photos.includes(artistCover)) photos.unshift(artistCover);
 
     return {
       id: artist.id,
       name: artist.name,
       coverUri: artistCover,
+      photos,
       tracks: popularTracks,
       albums
     };
+  },
+
+  // Every track of an artist, most popular first: the same order brief-info
+  // uses for its ten popularTracks. Paged: returns { tracks, total, page }.
+  async getArtistTracks(artistId, token, page = 0, pageSize = 100) {
+    const [res, libertyTracks] = await Promise.all([
+      fetch(`https://api.music.yandex.net/artists/${artistId}/tracks?page=${page}&page-size=${pageSize}`, { headers: this.getHeaders(token) }),
+      this.getLibertyList()
+    ]);
+    if (!res.ok) throw new Error('artist tracks HTTP ' + res.status);
+    const data = await res.json();
+    const tracks = (data.result?.tracks || []).map(t => {
+      const cover = t.coverUri
+        ? 'https://' + t.coverUri.replace('%%', '400x400')
+        : t.albums?.[0]?.coverUri
+        ? 'https://' + t.albums[0].coverUri.replace('%%', '400x400')
+        : '';
+      return {
+        id: t.id,
+        title: t.title,
+        version: t.version || '',
+        artists: (t.artists || []).map(a => a.name).join(', '),
+        durationMs: t.durationMs || 0,
+        coverUri: cover,
+        explicit: Boolean(t.contentWarning === 'explicit' || t.explicit),
+        isLiberty: Boolean(libertyTracks && libertyTracks[String(t.id)]),
+        track: t
+      };
+    });
+    const pager = data.result?.pager || {};
+    return { tracks, total: Number(pager.total) || tracks.length, page };
   },
 
   async getAlbum(albumId, token) {

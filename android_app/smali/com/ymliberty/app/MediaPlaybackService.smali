@@ -12,9 +12,19 @@
 
 .field private mCoverUrl:Ljava/lang/String;
 
+# Covers already downloaded, keyed by URL, so flipping back and forth between
+# tracks shows the right art at once instead of waiting for the network.
+.field private mCoverCache:Landroid/util/LruCache;
+
+# The app icon, shown while the cover of a freshly switched track is loading.
+.field private mDefaultCover:Landroid/graphics/Bitmap;
+
 .field private mDurationMs:J
 
 .field private mIsPlaying:Z
+
+# Whether the audio-effect session has been announced (see announceAudioEffectSession).
+.field private mEffectSessionOpen:Z
 
 .field private mMediaSession:Landroid/media/session/MediaSession;
 
@@ -51,6 +61,14 @@
     const-string v0, ""
 
     iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+
+    new-instance v0, Landroid/util/LruCache;
+
+    const/16 v1, 0xc
+
+    invoke-direct {v0, v1}, Landroid/util/LruCache;-><init>(I)V
+
+    iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverCache:Landroid/util/LruCache;
 
     const/4 v0, 0x0
 
@@ -376,8 +394,84 @@
     return-void
 .end method
 
+.method private announceAudioEffectSession(Z)V
+    .registers 6
+
+    # Standard Android hand-off to audio-effect apps: the same broadcast music
+    # players send so that system sound panels list them and apply their
+    # effects. WebView plays through its own audio stream with no session id
+    # of ours, so the global output mix (session 0) is announced.
+    :try_start_0
+    new-instance v0, Landroid/content/Intent;
+
+    if-eqz p1, :cond_close
+
+    const-string v1, "android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION"
+
+    goto :goto_build
+
+    :cond_close
+    const-string v1, "android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION"
+
+    :goto_build
+    invoke-direct {v0, v1}, Landroid/content/Intent;-><init>(Ljava/lang/String;)V
+
+    const-string v1, "android.media.extra.AUDIO_SESSION"
+
+    const/4 v2, 0x0
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+
+    const-string v1, "android.media.extra.CONTENT_TYPE"
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;I)Landroid/content/Intent;
+
+    const-string v1, "android.media.extra.PACKAGE_NAME"
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v0, v1, v2}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    invoke-virtual {p0, v0}, Landroid/content/Context;->sendBroadcast(Landroid/content/Intent;)V
+    :try_end_0
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+
+    return-void
+
+    :catch_0
+    move-exception v0
+
+    const-string v1, "YMLiberty"
+
+    const-string v2, "Audio effect session broadcast failed"
+
+    invoke-static {v1, v2, v0}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+
+    return-void
+.end method
+
 .method private updateNotification()V
     .locals 12
+
+    # Announce the music session to system sound panels (Honor Sound, Histen,
+    # Dolby, MusicFX...) the first time playback starts.
+    iget-boolean v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mIsPlaying:Z
+
+    if-eqz v0, :cond_effect_done
+
+    iget-boolean v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mEffectSessionOpen:Z
+
+    if-nez v0, :cond_effect_done
+
+    const/4 v0, 0x1
+
+    iput-boolean v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mEffectSessionOpen:Z
+
+    invoke-direct {p0, v0}, Lcom/ymliberty/app/MediaPlaybackService;->announceAudioEffectSession(Z)V
+
+    :cond_effect_done
 
     # Battery: the wake lock used to be acquired in onCreate and released only in
     # onDestroy, so it stayed held for the entire process lifetime after the very
@@ -909,18 +1003,64 @@
     return-object v0
 .end method
 
-.method public applyCoverBitmap(Landroid/graphics/Bitmap;)V
-    .registers 2
+.method public applyCoverBitmap(Ljava/lang/String;Landroid/graphics/Bitmap;)V
+    .registers 5
 
-    iput-object p1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+    # Runs on the main thread. Loaders race when tracks are switched faster
+    # than covers download: a cover is applied only if it still belongs to the
+    # current track, otherwise it just goes into the cache.
+    if-eqz p1, :cond_exit
+
+    if-eqz p2, :cond_exit
+
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverCache:Landroid/util/LruCache;
+
+    if-eqz v0, :cond_no_cache
+
+    invoke-virtual {v0, p1, p2}, Landroid/util/LruCache;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+    :cond_no_cache
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+
+    invoke-virtual {p1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_stale
+
+    iput-object p2, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
 
     invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->updateNotification()V
 
+    const-string v0, "cover applied: "
+
+    invoke-virtual {v0, p1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "SVC"
+
+    invoke-static {v1, v0}, Lcom/ymliberty/app/YMLogger;->log(Ljava/lang/String;Ljava/lang/String;)V
+
+    return-void
+
+    :cond_stale
+    const-string v0, "cover dropped (track already changed): "
+
+    invoke-virtual {v0, p1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "SVC"
+
+    invoke-static {v1, v0}, Lcom/ymliberty/app/YMLogger;->log(Ljava/lang/String;Ljava/lang/String;)V
+
+    :cond_exit
     return-void
 .end method
 
-.method public onCoverLoaded(Landroid/graphics/Bitmap;)V
-    .registers 5
+.method public onCoverLoaded(Ljava/lang/String;Landroid/graphics/Bitmap;)V
+    .registers 6
 
     new-instance v0, Landroid/os/Handler;
 
@@ -932,7 +1072,7 @@
 
     new-instance v1, Lcom/ymliberty/app/CoverUpdateRunnable;
 
-    invoke-direct {v1, p0, p1}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Landroid/graphics/Bitmap;)V
+    invoke-direct {v1, p0, p1, p2}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Ljava/lang/String;Landroid/graphics/Bitmap;)V
 
     invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
 
@@ -999,6 +1139,8 @@
     move-result-object v0
 
     iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+
+    iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mDefaultCover:Landroid/graphics/Bitmap;
     :try_end_icon
     .catch Ljava/lang/Exception; {:try_start_icon .. :try_end_icon} :catch_icon
 
@@ -1112,6 +1254,18 @@
     .registers 4
 
     invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->cancelIdleShutdown()V
+
+    iget-boolean v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mEffectSessionOpen:Z
+
+    if-eqz v0, :cond_effect_closed
+
+    const/4 v0, 0x0
+
+    iput-boolean v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mEffectSessionOpen:Z
+
+    invoke-direct {p0, v0}, Lcom/ymliberty/app/MediaPlaybackService;->announceAudioEffectSession(Z)V
+
+    :cond_effect_closed
 
     iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mNoisyReceiver:Lcom/ymliberty/app/NoisyAudioReceiver;
 
@@ -1280,6 +1434,45 @@
     if-nez v1, :cond_4f
 
     iput-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+
+    # New track: never keep the previous track's cover. Use the cached cover if
+    # this one was loaded before, else the app icon until the download lands.
+    iget-object v1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverCache:Landroid/util/LruCache;
+
+    invoke-virtual {v1, v0}, Landroid/util/LruCache;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Landroid/graphics/Bitmap;
+
+    if-eqz v1, :cond_cover_miss
+
+    iput-object v1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+
+    const-string v2, "cover from cache: "
+
+    invoke-virtual {v2, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v2
+
+    const-string v3, "SVC"
+
+    invoke-static {v3, v2}, Lcom/ymliberty/app/YMLogger;->log(Ljava/lang/String;Ljava/lang/String;)V
+
+    goto :cond_4f
+
+    :cond_cover_miss
+    iget-object v1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mDefaultCover:Landroid/graphics/Bitmap;
+
+    iput-object v1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+
+    const-string v1, "http"
+
+    invoke-virtual {v0, v1}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_4f
 
     new-instance v1, Ljava/lang/Thread;
 

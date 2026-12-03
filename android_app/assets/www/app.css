@@ -8,6 +8,7 @@
   --accent-hover: #e0e0e0;
   --danger-color: #e63946;
   --nav-base-height: 56px;
+  /* WebView's env() does not report the Android nav bar; app.js injects it. */
   --safe-top: max(env(safe-area-inset-top, 0px), var(--android-status-inset, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px));
   --nav-height: calc(var(--nav-base-height) + var(--safe-bottom));
@@ -718,15 +719,45 @@ input:checked + .slider:before {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+.full-title-row > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.full-title-row .like-btn {
+  flex-shrink: 0;
 }
 #full-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 24px;
   font-weight: 800;
   margin-bottom: 4px;
 }
+#full-title .track-title-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+#full-title .explicit-badge,
+#full-title .liberty-badge {
+  flex-shrink: 0;
+}
 #full-artist {
   font-size: 16px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#full-artist .artist-link {
+  cursor: pointer;
+}
+#full-artist .artist-link:active {
+  color: var(--text-primary, #fff);
 }
 
 .progress-container {
@@ -2506,6 +2537,7 @@ input[type=range]::-webkit-slider-thumb {
   --control-height: 44px;
   --nav-base-height: 64px;
   --safe-top: max(env(safe-area-inset-top, 0px), var(--android-status-inset, 0px));
+  /* WebView's env() does not report the Android nav bar; app.js injects it. */
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-nav-inset, 0px));
   --nav-height: calc(var(--nav-base-height) + var(--safe-bottom));
   --mini-player-height: 64px;
@@ -2538,9 +2570,7 @@ button {
   min-height: 44px;
 }
 
-button:focus-visible,
-input:focus-visible,
-[tabindex]:focus-visible {
+input:focus-visible {
   outline: 2px solid var(--accent-color) !important;
   outline-offset: 3px;
   box-shadow: 0 0 0 4px rgba(255, 255, 255, .12) !important;
@@ -3320,10 +3350,6 @@ button:disabled {
   .vibe-hero {
     min-height: clamp(420px, 55vh, 540px);
   }
-
-  .vibe-mood-chips {
-    justify-content: center !important;
-  }
 }
 
 @media (max-height: 700px) {
@@ -3449,6 +3475,276 @@ body::-webkit-scrollbar {
   }
 }
 
+/* Native-only settings rows stay hidden in a plain browser. */
 .setting-item.hidden {
   display: none;
 }
+
+.full-controls .mode-btn {
+  position: relative;
+  overflow: visible;
+  color: var(--text-secondary);
+  opacity: .5;
+  text-shadow: none;
+  transition: opacity .18s ease, color .18s ease, background .18s ease, border-color .18s ease, transform .18s var(--ease-standard, ease);
+}
+.full-controls .mode-btn.active {
+  color: var(--accent-color);
+  opacity: 1;
+  background: rgba(255, 255, 255, .16);
+  border-color: rgba(255, 255, 255, .34);
+  text-shadow: none;
+}
+.full-controls .mode-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  border-radius: 50%;
+  background: var(--accent-color);
+}
+.full-controls .repeat-one-mark {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  color: currentColor;
+  pointer-events: none;
+}
+.full-controls .mode-btn[data-mode="one"] .repeat-one-mark {
+  display: block;
+}
+
+/* ---- My Wave settings ---------------------------------------------------- */
+.vibe-chip-settings .vibe-chip-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent-color);
+  color: #0a0b0e;
+  font-size: 11px;
+  font-weight: 700;
+}
+.vibe-chip-settings.has-value {
+  border-color: var(--accent-color);
+  color: var(--text-primary, #fff);
+}
+.vibe-settings-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+.vibe-settings-bg {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, .6);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity .3s ease;
+}
+.vibe-settings-content {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 100%;
+  max-width: 560px;
+  max-height: 85vh;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 20px 20px max(20px, calc(var(--safe-bottom, 0px) + 12px));
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+  border: 1px solid var(--line-color, rgba(255,255,255,.1));
+  background: rgba(20, 23, 29, .98);
+  transform: translate(-50%, 100%);
+  transition: transform .3s cubic-bezier(.25, .8, .25, 1);
+}
+.vibe-settings-sheet.open .vibe-settings-bg { opacity: 1; }
+.vibe-settings-sheet.open .vibe-settings-content { transform: translate(-50%, 0); }
+.vibe-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.vibe-settings-header h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+}
+.vibe-settings-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-color, rgba(255,255,255,.12));
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .06);
+  color: var(--text-primary, #fff);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vibe-settings-reset:disabled {
+  opacity: .4;
+  cursor: default;
+}
+.vibe-settings-group { margin-top: 16px; }
+.vibe-settings-group-title {
+  margin-bottom: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.vibe-settings-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vibe-settings-options .vibe-chip {
+  min-height: 40px;
+  padding: 0 16px;
+}
+.vibe-settings-done {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 22px;
+  border: none;
+  border-radius: 12px;
+  background: var(--accent-color);
+  color: #0a0b0e;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.system-effects-btn {
+  width: 100%;
+  margin-top: 14px;
+  padding: 14px;
+  border: none;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+/* ---- Landscape full player (car head units, tablets) ----------------------
+   Head units have wide, short screens. The phone layout stacked the cover
+   above the controls, stretched the controls across the whole width and
+   pushed the play button past the bottom edge. In landscape the controls go
+   in a column on the left and the cover fills the height on the right. */
+@media (orientation: landscape) and (min-aspect-ratio: 4/3) and (min-width: 600px) {
+  .full-player {
+    --land-pad-y: 12px;
+    --land-cover: min(calc(100vh - var(--safe-top) - var(--safe-bottom) - 2 * var(--land-pad-y) - 16px), 46vw);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "header   cover"
+      ".        cover"
+      "info     cover"
+      "progress cover"
+      "controls cover"
+      ".        cover";
+    column-gap: clamp(24px, 5vw, 64px);
+    padding: calc(var(--safe-top) + var(--land-pad-y))
+             max(32px, env(safe-area-inset-right, 0px))
+             calc(var(--safe-bottom) + var(--land-pad-y))
+             max(32px, env(safe-area-inset-left, 0px));
+  }
+
+  .full-player-gradient {
+    background: linear-gradient(90deg, rgba(9,10,14,.9) 0%, rgba(9,10,14,.62) 50%, rgba(9,10,14,.38) 100%);
+  }
+
+  .full-player-header {
+    grid-area: header;
+    padding: 4px 0;
+  }
+
+  .full-cover-container {
+    grid-area: cover;
+    align-self: center;
+    flex: none;
+    width: var(--land-cover);
+    height: var(--land-cover);
+    padding: 0;
+  }
+
+  .full-cover {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+  }
+
+  .full-info,
+  .progress-container,
+  .full-controls {
+    width: 100%;
+    max-width: 560px;
+    justify-self: start;
+  }
+
+  .full-info {
+    grid-area: info;
+    margin-bottom: 14px;
+  }
+
+  #full-title {
+    font-size: clamp(20px, 3.4vh, 26px);
+  }
+
+  .progress-container {
+    grid-area: progress;
+    margin-bottom: 14px;
+  }
+
+  .full-controls {
+    grid-area: controls;
+    margin-bottom: 0;
+  }
+
+  .play-circle-btn {
+    width: clamp(56px, 10vh, 70px);
+    height: clamp(56px, 10vh, 70px);
+    flex-shrink: 0;
+  }
+
+  /* Lyrics take the cover's place and need room to scroll. */
+  .full-player.lyrics-mode .full-cover-container {
+    width: min(46vw, 560px);
+  }
+}
+
+/* Media keys (headset, steering-wheel buttons on head units) reach WebView as
+   key presses, which turned on the keyboard focus ring around whatever button
+   was focused last — a white square around the Wave play button. */
+button:focus,
+button:focus-visible,
+[tabindex]:focus-visible {
+  outline: none !important;
+}
+

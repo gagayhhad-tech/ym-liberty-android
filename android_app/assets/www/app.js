@@ -136,10 +136,16 @@ const state = {
   queue: [], // Current play queue
   queueIndex: 0,
   queueMode: 'library', // 'library', 'vibe', 'playlist', 'album', 'artist'
+  repeatMode: 'off',
   currentStation: 'user:onyourwave',
   playbackContext: { subtitle: 'ИГРАЕТ ИЗ ВОЛНЫ', title: 'Моя Волна' },
   vibeBatchId: null, // For fetching next vibe tracks
   vibeBatchByTrack: {}, // trackId -> batchId it was recommended in (correct feedback attribution)
+  // Rotor station continuation cursor: the last track id the station sent.
+  // `user:onyourwave` and `track:<id>` are different stations, so the cursor is
+  // tagged with the station it belongs to and dropped when the station changes.
+  vibeCursor: null,
+  vibeCursorStation: null,
   isFetchingVibe: false,
   // Bumped on every mood-chip switch. A vibe fetch that started before the
   // bump carries the old mood's recommendations, so its result is discarded
@@ -156,6 +162,376 @@ const state = {
   lyricsLines: [],   // [{time, text}] sorted by time, or [] for plain text
   lyricsActiveIndex: -1
 };
+
+// ---- My Wave settings ------------------------------------------------------
+// Like the official app: activity, character, mood and language combine
+// freely, each group holds at most one value, and "Всё подряд" / "Сбросить"
+// clears them all. The choice is sent to Rotor as session seeds
+// (see YandexClient.getVibe), and to the old settings endpoint as a fallback.
+const VIBE_SETTING_GROUPS = [
+  { key: 'activity', title: 'Занятие', icon: 'bi-person-walking', options: [
+    { seed: 'activity:wake-up', name: 'Просыпаюсь' },
+    { seed: 'activity:road-trip', name: 'В дороге' },
+    { seed: 'activity:work-background', name: 'Работаю' },
+    { seed: 'activity:workout', name: 'Тренируюсь' },
+    { seed: 'activity:fall-asleep', name: 'Засыпаю' }
+  ] },
+  { key: 'diversity', title: 'По характеру', icon: 'bi-compass', options: [
+    { seed: 'settingDiversity:favorite', name: 'Любимое' },
+    { seed: 'settingDiversity:discover', name: 'Незнакомое' },
+    { seed: 'settingDiversity:popular', name: 'Популярное' }
+  ] },
+  { key: 'moodEnergy', title: 'Под настроение', icon: 'bi-emoji-smile', options: [
+    { seed: 'settingMoodEnergy:active', name: 'Бодрое' },
+    { seed: 'settingMoodEnergy:fun', name: 'Весёлое' },
+    { seed: 'settingMoodEnergy:calm', name: 'Спокойное' },
+    { seed: 'settingMoodEnergy:sad', name: 'Грустное' }
+  ] },
+  { key: 'language', title: 'По языку', icon: 'bi-translate', options: [
+    { seed: 'settingLanguage:russian', name: 'Русский' },
+    { seed: 'settingLanguage:not-russian', name: 'Иностранный' },
+    { seed: 'settingLanguage:without-words', name: 'Без слов' }
+  ] }
+];
+const VIBE_SETTINGS_KEY = 'ym_vibe_settings';
+// The quick chips of the old mood row, now shortcuts into the groups above.
+const VIBE_LEGACY_MOODS = {
+  'Бодрое': { moodEnergy: 'settingMoodEnergy:active' },
+  'Спокойное': { moodEnergy: 'settingMoodEnergy:calm' },
+  'Радостное': { moodEnergy: 'settingMoodEnergy:fun' },
+  'Открытия': { diversity: 'settingDiversity:discover' }
+};
+
+function emptyVibeSettings() {
+  return { activity: null, diversity: null, moodEnergy: null, language: null };
+}
+
+function loadVibeSettings() {
+  const out = emptyVibeSettings();
+  try {
+    const raw = localStorage.getItem(VIBE_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      for (const g of VIBE_SETTING_GROUPS) {
+        if (typeof parsed[g.key] === 'string' && parsed[g.key]) out[g.key] = parsed[g.key];
+      }
+      return out;
+    }
+  } catch (e) {}
+  // First run after the update: carry over the single mood chosen before.
+  const legacy = VIBE_LEGACY_MOODS[localStorage.getItem('ym_active_vibe_mood') || ''];
+  if (legacy) Object.assign(out, legacy);
+  return out;
+}
+
+let vibeSettings = loadVibeSettings();
+
+function vibeOption(groupKey, seed) {
+  const group = VIBE_SETTING_GROUPS.find(g => g.key === groupKey);
+  return group && seed ? group.options.find(o => o.seed === seed) || null : null;
+}
+
+function vibeSelectedNames() {
+  const names = [];
+  for (const g of VIBE_SETTING_GROUPS) {
+    const seed = vibeSettings[g.key];
+    if (!seed) continue;
+    const opt = vibeOption(g.key, seed);
+    names.push(opt ? opt.name : seed.split(':').pop());
+  }
+  return names;
+}
+
+function vibeSettingsLabel() {
+  const names = vibeSelectedNames();
+  return names.length ? names.join(', ') : 'Всё подряд';
+}
+
+function vibeSettingsShortLabel() {
+  const names = vibeSelectedNames();
+  if (names.length === 0) return 'Всё подряд';
+  return names.length === 1 ? names[0] : `${names[0]} +${names.length - 1}`;
+}
+
+function vibeSeeds() {
+  return VIBE_SETTING_GROUPS.map(g => vibeSettings[g.key]).filter(Boolean);
+}
+
+function pushVibeSeedsToClient() {
+  if (typeof YandexClient === 'undefined' || !YandexClient) return;
+  YandexClient.waveSeeds = vibeSeeds();
+  YandexClient.waveQueueProvider = () => {
+    if (state.queueMode !== 'vibe') return [];
+    return state.queue.slice(-50).map(t => t && t.id).filter(Boolean);
+  };
+}
+
+function saveVibeSettings() {
+  try { localStorage.setItem(VIBE_SETTINGS_KEY, JSON.stringify(vibeSettings)); } catch (e) {}
+  const label = vibeSettingsLabel();
+  // Older code (session restore, playback header) reads the mood by name.
+  localStorage.setItem('ym_active_vibe_mood', label);
+  const stats = getWaveStats();
+  stats.mood = label;
+  saveWaveStats(stats);
+  pushVibeSeedsToClient();
+}
+
+// Kept under its old name: session restore calls it with a stored mood name,
+// which no longer matters because the settings themselves are stored.
+function syncVibeMoodUI() {
+  document.querySelectorAll('.vibe-chip[data-mood]').forEach(chip => {
+    const key = chip.getAttribute('data-mood');
+    let active;
+    if (key === 'all') {
+      active = vibeSeeds().length === 0;
+    } else {
+      const legacy = VIBE_LEGACY_MOODS[chip.getAttribute('data-label') || ''] || {};
+      const [groupKey, seed] = Object.entries(legacy)[0] || [];
+      active = !!groupKey && vibeSettings[groupKey] === seed;
+    }
+    chip.classList.toggle('active', active);
+  });
+  const custom = document.getElementById('btn-vibe-settings');
+  if (custom) {
+    const count = vibeSeeds().length;
+    custom.classList.toggle('has-value', count > 0);
+    const badge = custom.querySelector('.vibe-chip-badge');
+    if (badge) {
+      badge.textContent = String(count);
+      badge.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+  }
+
+  const elMood = document.getElementById('vibe-stat-mood');
+  if (elMood) elMood.textContent = vibeSettingsShortLabel();
+
+  const subEl = document.querySelector('.vibe-subtitle');
+  if (subEl) {
+    if (vibeSeeds().length > 0) {
+      subEl.textContent = vibeSettingsLabel();
+    } else if (state.currentStation && state.currentStation.startsWith('track:')) {
+      subEl.textContent = `Волна по треку: ${state.currentTrack?.title || ''}`;
+    } else {
+      subEl.textContent = 'Музыка, которая вам понравится';
+    }
+  }
+  renderVibeSettingsSheet();
+}
+
+// Settings for the old station endpoint, used only when sessions fail.
+function legacyVibeSettings() {
+  const val = (key, fallback) => (vibeSettings[key] ? vibeSettings[key].split(':').pop() : fallback);
+  return { moodEnergy: val('moodEnergy', 'all'), diversity: val('diversity', 'default'), language: val('language', 'any') };
+}
+
+let vibeApplyTimer = null;
+let vibeAppliedKey = vibeSeeds().join('|');
+
+// Called after any change. Debounced so tapping through several options in
+// the sheet restarts the Wave once, with the final combination.
+function scheduleVibeSettingsApply(delay = 450) {
+  clearTimeout(vibeApplyTimer);
+  vibeApplyTimer = setTimeout(applyVibeSettings, delay);
+}
+
+async function applyVibeSettings() {
+  const key = vibeSeeds().join('|');
+  if (key === vibeAppliedKey) return;
+  vibeAppliedKey = key;
+  const label = vibeSettingsLabel();
+
+  if (state.token && YandexClient.setVibeSettings) {
+    const legacy = legacyVibeSettings();
+    YandexClient.setVibeSettings(legacy.moodEnergy, legacy.diversity, state.token, legacy.language).catch(() => {});
+  }
+  if (!state.token) {
+    showToast(`Волна: ${label} (применится после входа)`, 'bi-exclamation-circle');
+    return;
+  }
+
+  const onMyWave = state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave');
+  if (!onMyWave) {
+    showToast(`Волна: ${label}`, 'bi-check2-circle');
+    return;
+  }
+
+  updatePlaybackContextHeader('ИГРАЕТ ИЗ ВОЛНЫ', vibeSeeds().length ? `Моя Волна • ${label}` : 'Моя Волна');
+
+  // Start a track from the new settings right away. A background refill may
+  // still be in flight with the old ones: bumping moodRequestSeq marks its
+  // result stale so it cannot push old tracks back in behind the new ones.
+  const requestId = ++state.moodRequestSeq;
+  state.isFetchingVibe = false;
+  // Do not make the new settings wait for a refill started with the old ones,
+  // and drop attribution and the continuation cursor of the old station state.
+  vibeRefillPromise = null;
+  state.vibeBatchId = null;
+  state.vibeBatchByTrack = {};
+  setVibeCursor('user:onyourwave', null);
+  try {
+    const loaded = await loadVibeTracksFromRotor({
+      station: 'user:onyourwave',
+      anchor: null,
+      minFresh: 8,
+      maxRequests: 4
+    });
+    if (requestId !== state.moodRequestSeq) return; // a newer change won
+    applyVibeLoad(loaded, 'user:onyourwave');
+    let nextTracks = loaded.tracks;
+    if (nextTracks.length === 0 && loaded.pool.length > 0) {
+      nextTracks = leastRecentlyPlayedVibeTracks(loaded.pool, null, 10);
+    }
+    ensureVibeBatch(nextTracks, loaded.data && loaded.data.batchId);
+    if (nextTracks.length === 0) {
+      showToast('Волна не вернула треки для этих настроек', 'bi-exclamation-circle');
+      return;
+    }
+    state.queue = nextTracks;
+    state.queueIndex = 0;
+    const firstTrack = state.queue[0];
+    sendFeedback('radioStarted', firstTrack.id, 0);
+    playQueueTrack(firstTrack);
+    showToast(`Волна: ${label}`, 'bi-check2-circle');
+  } catch (err) {
+    console.warn('Failed to reload the Wave for new settings:', err);
+    showToast('Не удалось применить настройки волны', 'bi-wifi-off');
+  }
+}
+
+function setVibeSetting(groupKey, seed) {
+  vibeSettings[groupKey] = vibeSettings[groupKey] === seed ? null : seed;
+  saveVibeSettings();
+  syncVibeMoodUI();
+  updateWaveStatsDisplay();
+  scheduleVibeSettingsApply();
+}
+
+function resetVibeSettings() {
+  vibeSettings = emptyVibeSettings();
+  saveVibeSettings();
+  syncVibeMoodUI();
+  updateWaveStatsDisplay();
+  scheduleVibeSettingsApply(0);
+}
+
+function renderVibeSettingsSheet() {
+  const body = document.getElementById('vibe-settings-groups');
+  if (!body) return;
+  body.innerHTML = '';
+  for (const g of VIBE_SETTING_GROUPS) {
+    const section = document.createElement('div');
+    section.className = 'vibe-settings-group';
+    const title = document.createElement('div');
+    title.className = 'vibe-settings-group-title';
+    title.innerHTML = `<i class="bi ${g.icon}"></i>`;
+    title.appendChild(document.createTextNode(' ' + g.title));
+    section.appendChild(title);
+    const row = document.createElement('div');
+    row.className = 'vibe-settings-options';
+    for (const opt of g.options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vibe-chip' + (vibeSettings[g.key] === opt.seed ? ' active' : '');
+      btn.textContent = opt.name;
+      btn.setAttribute('aria-pressed', vibeSettings[g.key] === opt.seed ? 'true' : 'false');
+      btn.addEventListener('click', () => setVibeSetting(g.key, opt.seed));
+      row.appendChild(btn);
+    }
+    section.appendChild(row);
+    body.appendChild(section);
+  }
+  const reset = document.getElementById('vibe-settings-reset');
+  if (reset) reset.disabled = vibeSeeds().length === 0;
+}
+
+function openVibeSettingsSheet() {
+  const sheet = document.getElementById('vibe-settings-sheet');
+  if (!sheet) return;
+  renderVibeSettingsSheet();
+  sheet.style.display = 'block';
+  requestAnimationFrame(() => sheet.classList.add('open'));
+  refreshVibeSettingOptions();
+}
+
+function closeVibeSettingsSheet() {
+  const sheet = document.getElementById('vibe-settings-sheet');
+  if (!sheet || sheet.style.display !== 'block') return;
+  sheet.classList.remove('open');
+  setTimeout(() => { sheet.style.display = 'none'; }, 300);
+  scheduleVibeSettingsApply(0);
+}
+
+// The built-in option lists match the official app; when Rotor publishes its
+// own list (names and the exact seeds), use that instead.
+let vibeOptionsFetched = false;
+async function refreshVibeSettingOptions() {
+  if (vibeOptionsFetched || !state.token || !YandexClient.getWaveSettings) return;
+  vibeOptionsFetched = true;
+  const remote = await YandexClient.getWaveSettings(state.token);
+  if (!remote) { vibeOptionsFetched = false; return; }
+  let changed = false;
+  for (const g of VIBE_SETTING_GROUPS) {
+    const list = remote[g.key];
+    if (Array.isArray(list) && list.length >= 2) {
+      g.options = list;
+      changed = true;
+    }
+  }
+  if (changed) syncVibeMoodUI();
+}
+
+document.getElementById('btn-system-audio-effects')?.addEventListener('click', () => {
+  const bridge = window.AndroidBridge;
+  if (!bridge || typeof bridge.openSystemAudioEffects !== 'function') {
+    showToast('Доступно только в приложении для Android', 'bi-info-circle');
+    return;
+  }
+  let result = 0;
+  try { result = Number(bridge.openSystemAudioEffects()) || 0; } catch (e) {}
+  if (result === 2) {
+    showToast('Панель эффектов не найдена — открыты настройки звука', 'bi-info-circle');
+  } else if (result === 0) {
+    showToast('Не удалось открыть звуковые эффекты', 'bi-exclamation-circle');
+  }
+});
+
+let vibeChipsInitialized = false;
+function initVibeMoodChips() {
+  if (vibeChipsInitialized) return;
+  vibeChipsInitialized = true;
+  pushVibeSeedsToClient();
+  document.querySelectorAll('.vibe-chip[data-mood]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const key = chip.getAttribute('data-mood');
+      if (key === 'all') {
+        resetVibeSettings();
+        return;
+      }
+      const legacy = VIBE_LEGACY_MOODS[chip.getAttribute('data-label') || ''];
+      const [groupKey, seed] = Object.entries(legacy || {})[0] || [];
+      if (groupKey) setVibeSetting(groupKey, seed);
+    });
+  });
+  document.getElementById('btn-vibe-settings')?.addEventListener('click', openVibeSettingsSheet);
+  document.getElementById('vibe-settings-bg')?.addEventListener('click', closeVibeSettingsSheet);
+  document.getElementById('vibe-settings-done')?.addEventListener('click', closeVibeSettingsSheet);
+  document.getElementById('vibe-settings-reset')?.addEventListener('click', resetVibeSettings);
+  syncVibeMoodUI();
+}
+
+// Rotor's own stored settings only matter for the fallback endpoint; keep them
+// in step with what the UI shows once per session.
+async function reapplySavedVibeMood() {
+  pushVibeSeedsToClient();
+  if (!state.token || !YandexClient || !YandexClient.setVibeSettings) return;
+  const legacy = legacyVibeSettings();
+  try {
+    await YandexClient.setVibeSettings(legacy.moodEnergy, legacy.diversity, state.token, legacy.language);
+  } catch (e) {
+    console.warn('Could not re-apply saved vibe settings:', e);
+  }
+}
 
 function updatePlaybackContextHeader(subtitle, title) {
   if (subtitle !== undefined && title !== undefined) {
@@ -175,6 +551,8 @@ function updatePlaybackContextHeader(subtitle, title) {
       state.playbackContext = { subtitle: 'ТРЕКИ АРТИСТА', title: state.currentTrack?.artist || 'Артист' };
     } else if (state.queueMode === 'downloads') {
       state.playbackContext = { subtitle: 'ОФЛАЙН-ПРОСЛУШИВАНИЕ', title: 'Загрузки' };
+    } else if (state.queueMode === 'queue') {
+      state.playbackContext = { subtitle: 'ИГРАЕТ ИЗ ОЧЕРЕДИ', title: 'Очередь' };
     } else {
       state.playbackContext = { subtitle: 'ИГРАЕТ ИЗ КОЛЛЕКЦИИ', title: 'Любимые треки' };
     }
@@ -207,6 +585,20 @@ function navigateToView(targetId) {
   if (typeof startAuraLoop === 'function') startAuraLoop();
 }
 
+function openArtistFromPlayer(artistId) {
+  const fromPlayer = !dom.fullPlayer.classList.contains('translateY-100');
+  dom.fullPlayer.classList.add('translateY-100');
+  openArtist(artistId);
+  if (fromPlayer) state.returnToPlayerDepth = state.viewHistory.length;
+}
+
+function openAlbumFromAnywhere(albumId, title, coverUri) {
+  const fromPlayer = !dom.fullPlayer.classList.contains('translateY-100');
+  dom.fullPlayer.classList.add('translateY-100');
+  openAlbum(albumId, title, coverUri);
+  if (fromPlayer) state.returnToPlayerDepth = state.viewHistory.length;
+}
+
 function navigateBack() {
   const prevId = state.viewHistory.pop();
   if (prevId && document.getElementById(prevId)) {
@@ -217,6 +609,10 @@ function navigateBack() {
     window.scrollTo(0, 0);
   } else {
     document.querySelector('.nav-btn.active')?.click();
+  }
+  if (state.returnToPlayerDepth != null && state.viewHistory.length < state.returnToPlayerDepth) {
+    state.returnToPlayerDepth = null;
+    dom.fullPlayer.classList.remove('translateY-100');
   }
   syncDynamicBackground();
   if (typeof startAuraLoop === 'function') startAuraLoop();
@@ -235,6 +631,7 @@ function syncDynamicBackground() {
 dom.navBtns.forEach(btn => {
   btn.addEventListener('click', () => {
     state.viewHistory = [];
+    state.returnToPlayerDepth = null;
     dom.navBtns.forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     
@@ -771,7 +1168,7 @@ function renderTracks() {
       state.queue = state.tracks;
       state.queueIndex = state.queue.findIndex(t => t.id === track.id);
       
-      playTrack(track.id, track.title, artist, coverUrl, isExplicit, track.isLiberty);
+      playTrack(track.id, track.title, artist, coverUrl, isExplicit, track.isLiberty, track.track?.artists?.[0]?.id || null, track);
     });
     
     dom.tracksList.appendChild(div);
@@ -803,18 +1200,39 @@ async function sendFeedback(type, trackId, duration, trackLengthSeconds) {
 }
 
 // Stream Cache & Gapless Audio Preloader
-const streamCache = new Map(); // id -> Promise<{ streamUrl, ... }>
+const streamCache = new Map();
+const STREAM_CACHE_TTL_MS = 8 * 60 * 1000;
 let preloadedTrack = null;     // { id, streamUrl, ... }
 let preloadPromise = null;
+let playGeneration = 0;
+let pendingLoad = null;
+let pendingResumePosition = 0;
+let vibeContinueRetries = 0;
+
+function isNetworkError(e) {
+  if (!e) return false;
+  if (e.name === 'TypeError') return true;
+  return /failed to fetch|network|load failed|err_internet|err_name_not_resolved/i.test(String(e.message || e));
+}
+let networkRetry = { trackId: null, count: 0 };
+
+function whenOnline(fn, delayMs = 0) {
+  if (navigator.onLine === false) {
+    window.addEventListener('online', () => setTimeout(fn, 1000), { once: true });
+  } else {
+    setTimeout(fn, delayMs);
+  }
+}
 
 async function fetchTrackStream(id, forceRefresh = false, qualityOverride = null) {
   const idStr = String(id);
   const cacheKey = qualityOverride ? `${idStr}:${qualityOverride}` : idStr;
-  if (!forceRefresh && streamCache.has(cacheKey)) {
-    return streamCache.get(cacheKey);
+  const cached = streamCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.at < STREAM_CACHE_TTL_MS) {
+    return cached.promise;
   }
   const p = YandexClient.getStreamUrl(idStr, state.token, qualityOverride);
-  streamCache.set(cacheKey, p);
+  streamCache.set(cacheKey, { promise: p, at: Date.now() });
   try {
     return await p;
   } catch(e) {
@@ -823,9 +1241,119 @@ async function fetchTrackStream(id, forceRefresh = false, qualityOverride = null
   }
 }
 
+// ---- Shuffle order --------------------------------------------------------
+// Shuffle remembers the order it actually played, so "back" returns to the
+// track that was skipped and "next" after "back" walks forward through the
+// same tracks again. New random picks skip the current track and everything
+// already played in this round; a new round starts once the whole queue has
+// played. History holds track ids, not indices, because "Играть следующим"
+// splices the queue and shifts indices.
+const shuffleNav = { history: [], pos: -1, played: new Set() };
+
+function shuffleTrackId(idx) {
+  const t = state.queue[idx];
+  return t && t.id !== undefined && t.id !== null ? String(t.id) : '';
+}
+
+function shuffleIndexOf(id) {
+  if (!id) return -1;
+  return state.queue.findIndex(t => t && String(t.id) === id);
+}
+
+// Makes the history's current entry match the track that is actually playing.
+function shuffleSync() {
+  const curId = shuffleTrackId(state.queueIndex);
+  if (!curId) return curId;
+  if (shuffleNav.history[shuffleNav.pos] === curId) return curId;
+  const prevId = shuffleNav.history[shuffleNav.pos];
+  if (prevId && shuffleIndexOf(prevId) >= 0) {
+    // Picked by hand in the same queue: keep the way back.
+    shuffleNav.history.splice(shuffleNav.pos + 1);
+    shuffleNav.history.push(curId);
+  } else {
+    // A different queue: start over.
+    shuffleNav.history = [curId];
+    shuffleNav.played = new Set();
+  }
+  if (shuffleNav.history.length > 500) shuffleNav.history.splice(0, shuffleNav.history.length - 500);
+  shuffleNav.pos = shuffleNav.history.length - 1;
+  shuffleNav.played.add(curId);
+  return curId;
+}
+
+function shuffleReset() {
+  shuffleNav.history = [];
+  shuffleNav.pos = -1;
+  shuffleNav.played = new Set();
+  state.nextShuffleIndex = null;
+}
+
+// The queue index shuffle will play next. Deterministic between calls (the
+// preloader and the actual switch must agree): forward history first, then
+// the remembered random pick.
+function shufflePeekNextIndex() {
+  const curId = shuffleSync();
+  for (let p = shuffleNav.pos + 1; p < shuffleNav.history.length; p++) {
+    const idx = shuffleIndexOf(shuffleNav.history[p]);
+    if (idx >= 0) return idx;
+  }
+  const remembered = state.nextShuffleIndex;
+  if (remembered !== undefined && remembered !== null && remembered !== state.queueIndex &&
+      shuffleTrackId(remembered) && shuffleTrackId(remembered) !== curId) {
+    return remembered;
+  }
+  let candidates = [];
+  for (let i = 0; i < state.queue.length; i++) {
+    const id = shuffleTrackId(i);
+    if (id && i !== state.queueIndex && id !== curId && !shuffleNav.played.has(id)) candidates.push(i);
+  }
+  if (candidates.length === 0) {
+    for (let i = 0; i < state.queue.length; i++) {
+      const id = shuffleTrackId(i);
+      if (id && i !== state.queueIndex && id !== curId) candidates.push(i);
+    }
+  }
+  if (candidates.length === 0) return state.queueIndex;
+  state.nextShuffleIndex = candidates[Math.floor(Math.random() * candidates.length)];
+  return state.nextShuffleIndex;
+}
+
+// Records that queue index idx is now playing as the next shuffle step.
+function shuffleRecordNext(idx) {
+  const curId = shuffleSync();
+  const id = shuffleTrackId(idx);
+  state.nextShuffleIndex = null;
+  if (!id) return;
+  if (shuffleNav.history[shuffleNav.pos + 1] === id) {
+    shuffleNav.pos++;
+  } else {
+    shuffleNav.history.splice(shuffleNav.pos + 1);
+    shuffleNav.history.push(id);
+    if (shuffleNav.history.length > 500) shuffleNav.history.splice(0, shuffleNav.history.length - 500);
+    shuffleNav.pos = shuffleNav.history.length - 1;
+  }
+  const roundDone = state.queue.every(t => !t || shuffleNav.played.has(String(t.id)));
+  if (roundDone) shuffleNav.played = new Set(curId ? [curId] : []);
+  shuffleNav.played.add(id);
+}
+
+// Moves one step back through the shuffle history; -1 when there is none.
+function shuffleStepBack() {
+  shuffleSync();
+  for (let p = shuffleNav.pos - 1; p >= 0; p--) {
+    const idx = shuffleIndexOf(shuffleNav.history[p]);
+    if (idx >= 0) {
+      shuffleNav.pos = p;
+      state.nextShuffleIndex = null;
+      return idx;
+    }
+  }
+  return -1;
+}
+
 function getNextTrack() {
   if (!state.queue || state.queue.length === 0) return null;
-  if (state.isRepeat) {
+  if (getRepeatMode() === 'one') {
     return state.queue[state.queueIndex] || state.currentTrack?.track || state.currentTrack;
   }
   if (state.queueMode === 'vibe') {
@@ -835,14 +1363,17 @@ function getNextTrack() {
     }
     return null;
   } else {
+    if (state.isShuffle && state.queue[state.queueIndex + 1]?._userQueued) {
+      return state.queue[state.queueIndex + 1];
+    }
     if (state.isShuffle) {
-      if (state.nextShuffleIndex === undefined || state.nextShuffleIndex === null) {
-        state.nextShuffleIndex = Math.floor(Math.random() * state.queue.length);
-      }
-      return state.queue[state.nextShuffleIndex];
+      return state.queue[shufflePeekNextIndex()];
     } else {
       let nextIdx = state.queueIndex + 1;
-      if (nextIdx >= state.queue.length) nextIdx = 0; // loop
+      if (nextIdx >= state.queue.length) {
+        if (getRepeatMode() !== 'all') return null;
+        nextIdx = 0;
+      }
       return state.queue[nextIdx];
     }
   }
@@ -854,6 +1385,9 @@ async function preloadNextTrack() {
     if (!state.token) return;
     if (state.queueMode === 'vibe' && state.queueIndex + 2 >= state.queue.length) {
       fetchMoreVibeTracks().catch(() => {});
+    }
+    if (state.queueMode === 'artist' && state.queueIndex + 3 >= state.queue.length) {
+      extendArtistQueue().catch(() => {});
     }
 
     const nextTrack = getNextTrack();
@@ -903,6 +1437,7 @@ async function preloadNextTrack() {
       const data = await fetchTrackStream(nextId);
       if (data && data.streamUrl && preloadedTrack && preloadedTrack.id === nextId) {
         preloadedTrack.streamUrl = data.streamUrl;
+        preloadedTrack.fetchedAt = Date.now();
         preloadPlayer.src = data.streamUrl;
         preloadPlayer.load(); // Buffers beginning of the next track!
       }
@@ -1026,6 +1561,8 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
   const temp = activePlayer;
   activePlayer = preloadPlayer;
   preloadPlayer = temp;
+  playGeneration++;
+  pendingLoad = null;
 
   isCrossfading = false;
   preloadedTrack = null;
@@ -1051,31 +1588,35 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
     sendFeedback('trackFinished', outgoingTrackInfo.id, Math.floor(outDur || 180), Math.floor(outDur || 0));
   }
 
-  // Advance queue & stats
-  if (state.queueMode === 'vibe') {
+  const repeatOne = getRepeatMode() === 'one';
+  if (!repeatOne && state.queueMode === 'vibe') {
     state.queueIndex++;
     if (state.queueIndex >= state.queue.length) {
       fetchMoreVibeTracks().catch(() => {});
     }
-    if (nextTrackInfo) {
+    const queuedByHand = state.queue[state.queueIndex]?._fromUser;
+    if (nextTrackInfo && !queuedByHand) {
       vibeHistoryAdd(nextTrackInfo.id);
       sendFeedback('trackStarted', nextTrackInfo.id, 0);
       if (typeof addTrackToCloudSync === 'function') {
         addTrackToCloudSync(nextTrackInfo.id, nextTrackInfo.track?.albums?.[0]?.id || 0);
       }
     }
-  } else {
-    if (state.isShuffle) {
-      state.queueIndex = (state.nextShuffleIndex !== undefined && state.nextShuffleIndex !== null)
-        ? state.nextShuffleIndex
-        : Math.floor(Math.random() * state.queue.length);
-      state.nextShuffleIndex = null;
+  } else if (!repeatOne) {
+    if (state.isShuffle && state.queue[state.queueIndex + 1]?._userQueued) {
+      shuffleRecordNext(state.queueIndex + 1);
+      state.queueIndex++;
+    } else if (state.isShuffle) {
+      const nextIdx = shufflePeekNextIndex();
+      shuffleRecordNext(nextIdx);
+      state.queueIndex = nextIdx;
     } else {
       state.queueIndex++;
       if (state.queueIndex >= state.queue.length) state.queueIndex = 0;
     }
   }
 
+  if (state.queue[state.queueIndex]) delete state.queue[state.queueIndex]._userQueued;
   const targetTrack = nextTrackInfo || state.queue[state.queueIndex];
   if (targetTrack) {
     updateTrackUI(targetTrack);
@@ -1083,6 +1624,12 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
 
   state.isPlaying = true;
   updatePlayButtons();
+  // The incoming player's own 'play' event fired while it was still the
+  // preload player and was ignored, so nothing else tells the native session
+  // (and with it the foreground service and its wake lock) that we are playing.
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+  syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, true, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
+  savePlaybackState(true);
   setTimeout(preloadNextTrack, 600);
 }
 
@@ -1098,15 +1645,20 @@ async function playNext(isUserSkip = true) {
   lastAudioSampleTime = null;
   lastAudioCurrentTrackId = null;
 
-  // Repeat means we are not really skipping — do not report a false skip to Rotor.
-  if (state.isRepeat) {
+  if (getRepeatMode() === 'one' && !isUserSkip) {
     activePlayer.currentTime = 0;
     activePlayer.play();
     return;
   }
 
-  if (state.queueMode === 'vibe' && isUserSkip) {
+  if (state.queueMode === 'vibe' && isUserSkip && !state.queue[state.queueIndex]?._fromUser) {
     sendFeedback('skip', state.queue[state.queueIndex]?.id, Math.floor(activePlayer.currentTime || 0));
+  }
+
+  // Artist queues start with the first loaded page of the artist's tracks;
+  // pull the next page in before running off the end.
+  if (state.queueMode === 'artist' && !state.isShuffle && state.queueIndex + 1 >= state.queue.length) {
+    await extendArtistQueue();
   }
   
   if (state.queueMode === 'vibe') {
@@ -1116,30 +1668,91 @@ async function playNext(isUserSkip = true) {
       if (state.queueIndex >= state.queue.length) {
         // Fallback: fetch a fresh batch directly so continuous playback never
         // falls back to track 0. Must be deduped too — this is exactly the
-        // moment a naive concat() would loop the queue.
+        // moment a naive concat() would loop the queue. The cursor is already
+        // at the end of the previous batch, so this asks Rotor for what comes
+        // after it (and keeps advancing if several batches are known).
         try {
-          const freshData = await YandexClient.getVibe(state.token, null, state.currentStation || 'user:onyourwave');
+          const station = state.currentStation || 'user:onyourwave';
           const existingIds = new Set(state.queue.map(t => String(t.id)));
-          const extra = dedupeVibeBatch(freshData && freshData.tracks, existingIds);
-          if (extra.length > 0) {
-            rememberVibeBatch(extra, freshData && freshData.batchId);
-            state.queue = state.queue.concat(extra);
+          const currentTr = state.currentTrack || state.queue[state.queueIndex];
+          const loaded = await loadVibeTracksFromRotor({
+            station,
+            anchor: currentTr ? currentTr.id : getVibeCursor(station),
+            excludeIds: existingIds,
+            minFresh: 5,
+            maxRequests: 3
+          });
+          applyVibeLoad(loaded, station);
+          let extra = loaded.tracks;
+          if (extra.length === 0 && loaded.pool.length > 0) {
+            extra = leastRecentlyPlayedVibeTracks(loaded.pool, existingIds, 10);
+          }
+          // A background refill may have appended the same tracks while this
+          // fallback was in flight; only add what the live queue lacks.
+          const added = appendFreshVibeTracks(extra);
+          if (added.length > 0) {
+            ensureVibeBatch(added, loaded.data && loaded.data.batchId);
           }
         } catch(e) {}
       }
     }
     if (state.queueIndex < state.queue.length) {
+      vibeContinueRetries = 0;
       playQueueTrack(state.queue[state.queueIndex]);
+    } else {
+      state.queueIndex = Math.max(0, state.queue.length - 1);
+      vibeContinueRetries++;
+      if (vibeContinueRetries <= 3) {
+        showToast('Не удалось загрузить продолжение волны, пробую ещё раз', 'bi-arrow-repeat');
+        const generation = playGeneration;
+        whenOnline(() => {
+          if (generation === playGeneration && !state.isPlaying && state.queueMode === 'vibe') playNext(false);
+        }, 4000 * vibeContinueRetries);
+      } else {
+        vibeContinueRetries = 0;
+        showToast('Волна не отвечает. Нажмите «Играть», чтобы продолжить', 'bi-exclamation-circle');
+      }
     }
   } else {
-    if (state.isShuffle) {
-      state.queueIndex = (state.nextShuffleIndex !== undefined && state.nextShuffleIndex !== null)
-        ? state.nextShuffleIndex
-        : Math.floor(Math.random() * state.queue.length);
-      state.nextShuffleIndex = null;
+    if (state.isShuffle && state.queue[state.queueIndex + 1]?._userQueued) {
+      // "Играть следующим" / "Добавить в очередь" win over shuffle.
+      shuffleRecordNext(state.queueIndex + 1);
+      state.queueIndex++;
+    } else if (state.isShuffle) {
+      const nextIdx = shufflePeekNextIndex();
+      ylog('SHUFFLE', `next ${state.queueIndex} "${state.queue[state.queueIndex]?.title}" -> ${nextIdx} "${state.queue[nextIdx]?.title}"`);
+      shuffleRecordNext(nextIdx);
+      state.queueIndex = nextIdx;
     } else {
       state.queueIndex++;
-      if (state.queueIndex >= state.queue.length) state.queueIndex = 0; // loop
+      if (state.queueIndex >= state.queue.length) {
+        state.queueIndex = 0;
+        if (!isUserSkip && getRepeatMode() !== 'all') {
+          const first = state.queue[0];
+          if (first) {
+            playGeneration++;
+            pendingLoad = null;
+            pendingResumePosition = 0;
+            activePlayer.pause();
+            activePlayer.removeAttribute('src');
+            try { activePlayer.load(); } catch (_) {}
+            updateTrackUI({
+              id: String(first.id),
+              title: first.title,
+              artists: first.artists,
+              coverUri: first.coverUri || first.cover,
+              explicit: first.explicit || first.contentWarning === 'explicit',
+              isLiberty: first.isLiberty,
+              artistId: first.artistId || first.track?.artists?.[0]?.id || null,
+              track: first
+            });
+            state.isPlaying = false;
+            updatePlayButtons();
+            showToast('Очередь закончилась', 'bi-check2-circle');
+          }
+          return;
+        }
+      }
     }
     const track = state.queue[state.queueIndex];
     playQueueTrack(track);
@@ -1163,6 +1776,21 @@ async function playPrev() {
   lastAudioSampleTime = null;
   lastAudioCurrentTrackId = null;
   
+  if (state.isShuffle && state.queueMode !== 'vibe') {
+    // Back in shuffle goes to the track that actually played before this one,
+    // not to its neighbour in the playlist or to a new random pick.
+    const backIdx = shuffleStepBack();
+    ylog('SHUFFLE', `prev ${state.queueIndex} "${state.queue[state.queueIndex]?.title}" -> ${backIdx} "${state.queue[backIdx]?.title || '(restart)'}"`);
+    if (backIdx < 0) {
+      activePlayer.currentTime = 0;
+      return;
+    }
+    state.queueIndex = backIdx;
+    dropStalePreload();
+    playQueueTrack(state.queue[state.queueIndex]);
+    return;
+  }
+
   state.queueIndex--;
   if (state.queueIndex < 0) state.queueIndex = state.queue.length - 1;
   const track = state.queue[state.queueIndex];
@@ -1186,8 +1814,15 @@ function playQueueTrack(track) {
   }
   
   const explicit = track.explicit || track.contentWarning === 'explicit';
-  
-  if (state.queueMode === 'vibe') {
+
+  // A queued-by-hand track stops being "pending" once it starts; the flag is
+  // what keeps later "Добавить в очередь" calls behind it and what shuffle
+  // checks to play it next.
+  delete track._userQueued;
+
+  // Tracks the user slipped into the Wave by hand were not recommended by
+  // the station, so they must not feed its trackStarted/skip feedback.
+  if (state.queueMode === 'vibe' && !track._fromUser) {
     vibeHistoryAdd(track.id);
     sendFeedback('trackStarted', track.id, 0);
     if (typeof addTrackToCloudSync === 'function') {
@@ -1209,6 +1844,10 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
   const idStr = String(id);
   const trackInfo = { id: idStr, title, artist, cover, explicit, isLiberty, artistId, track: rawTrack };
   updateTrackUI(trackInfo);
+  const generation = ++playGeneration;
+  pendingResumePosition = 0;
+  pendingLoad = { generation, since: Date.now() };
+  playbackRecovery = { trackId: idStr, attempts: 0, busy: false, resumedAt: 0 };
   
   // Set Loading State
   state.isPlaying = false;
@@ -1227,20 +1866,30 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
       updatePlayButtons();
       return;
     } catch (e) {
+      if (generation === playGeneration) pendingLoad = null;
       console.error('Offline playback failed:', e);
       showToast('Не удалось открыть загруженный файл', 'bi-exclamation-triangle');
       return;
     }
   }
   
+  if (preloadedTrack && String(preloadedTrack.id) === idStr && preloadedTrack.fetchedAt &&
+      Date.now() - preloadedTrack.fetchedAt > STREAM_CACHE_TTL_MS) {
+    preloadPlayer.pause();
+    preloadPlayer.removeAttribute('src');
+    preloadedTrack = null;
+    preloadPromise = null;
+  }
+
   // Check if this track was preloaded and ready in preloadPlayer
   if (preloadedTrack && String(preloadedTrack.id) === idStr) {
     try {
       if (!preloadedTrack.streamUrl && preloadPromise) {
         await preloadPromise;
       }
+      if (generation !== playGeneration) return;
       
-      if (preloadPlayer.src && preloadedTrack.streamUrl) {
+      if (preloadPlayer.src && preloadedTrack && preloadedTrack.streamUrl) {
         activePlayer.pause();
         activePlayer.currentTime = 0;
         activePlayer.removeAttribute('src');
@@ -1270,23 +1919,51 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
     preloadPlayer.removeAttribute('src');
     preloadedTrack = null;
     preloadPromise = null;
+    if (activePlayer.getAttribute('src')) {
+      activePlayer.pause();
+      activePlayer.removeAttribute('src');
+      try { activePlayer.load(); } catch (_) {}
+    }
     
     const data = await fetchTrackStream(idStr);
+    if (generation !== playGeneration) return;
     if (!data || !data.streamUrl) {
+      pendingLoad = null;
       showToast('Ошибка воспроизведения: нет ссылки на поток', 'bi-exclamation-circle');
       return;
     }
     
     activePlayer.src = data.streamUrl;
     await activePlayer.play();
+    if (generation !== playGeneration) return;
+    networkRetry = { trackId: null, count: 0 };
     state.isPlaying = true;
     updatePlayButtons();
     
     setTimeout(preloadNextTrack, 500);
   } catch (e) {
+    if (generation !== playGeneration) return;
+    if (playbackRecovery.busy || (playbackRecovery.trackId === idStr && playbackRecovery.attempts > 0)) return;
+    pendingLoad = null;
     console.error("Play error:", e);
-    showToast('Сетевая ошибка при загрузке трека', 'bi-wifi-off');
-    if (state.queueMode === 'vibe' || state.queue.length > 1) { setTimeout(() => { if (!state.isPlaying) playNext(); }, 1400); }
+    if (isNetworkError(e)) {
+      if (networkRetry.trackId !== idStr) networkRetry = { trackId: idStr, count: 0 };
+      networkRetry.count++;
+      if (networkRetry.count === 1) showToast('Нет соединения. Продолжу, когда сеть появится', 'bi-wifi-off');
+      const delay = Math.min(2000 * Math.pow(2, networkRetry.count - 1), 15000);
+      setTimeout(() => {
+        if (generation === playGeneration && !state.isPlaying) {
+          playTrack(id, title, artist, cover, explicit, isLiberty, artistId, rawTrack);
+        }
+      }, delay);
+      return;
+    }
+    showToast('Не удалось загрузить трек', 'bi-exclamation-circle');
+    if (state.queueMode === 'vibe' || state.queue.length > 1) {
+      setTimeout(() => {
+        if (generation === playGeneration && !state.isPlaying) playNext(false);
+      }, 1400);
+    }
   }
 }
 
@@ -1296,7 +1973,7 @@ function setupMediaSession() {
   try {
     navigator.mediaSession.setActionHandler('play', () => {
       clearNoisyAutoResume();
-      activePlayer.play();
+      resumePlayback();
     });
     navigator.mediaSession.setActionHandler('pause', () => {
       clearNoisyAutoResume();
@@ -1370,6 +2047,7 @@ window.handleMediaAction = function(action) {
     if (!state.isPlaying) handlePlayToggle();
   } else if (action === 'pause') {
     clearNoisyAutoResume();
+    cancelCrossfadeForPause();
     try {
       activePlayer.pause();
       playerA.pause();
@@ -1384,6 +2062,7 @@ window.handleMediaAction = function(action) {
     if (Number.isFinite(position)) {
       try { savePlaybackState(true); } catch (_) {}
     }
+    cancelCrossfadeForPause();
     activePlayer.pause();
     playerA.pause();
     playerB.pause();
@@ -1435,6 +2114,23 @@ window.handleMediaSeek = function(posMs) {
 // Return true when the gesture was consumed by the UI.
 window.handleAndroidBack = function() {
   try {
+    // 0. Photo viewer and the album/playlist menu.
+    const photoViewer = document.getElementById('photo-viewer');
+    if (photoViewer && photoViewer.style.display === 'block') {
+      closePhotoViewer();
+      return true;
+    }
+    const vibeSheet = document.getElementById('vibe-settings-sheet');
+    if (vibeSheet && vibeSheet.style.display === 'block') {
+      closeVibeSettingsSheet();
+      return true;
+    }
+    const collectionSheet = document.getElementById('collection-sheet');
+    if (collectionSheet && collectionSheet.style.display === 'block') {
+      closeCollectionSheet();
+      return true;
+    }
+
     // 1. Action sheet (three-dots menu) closes first.
     const actionSheet = document.getElementById('action-sheet');
     if (actionSheet && actionSheet.style.display !== 'none' && actionSheet.style.display !== '') {
@@ -1469,6 +2165,7 @@ window.handleAndroidBack = function() {
       return true;
     }
 
+    // 5. On another root tab: return to the Wave first.
     if (activeView && activeView.id !== 'view-vibe') {
       const vibeBtn = document.querySelector('.nav-btn[data-target="view-vibe"]');
       if (vibeBtn) {
@@ -1477,6 +2174,7 @@ window.handleAndroidBack = function() {
       }
     }
 
+    // 6. On the Wave tab: let the native side minimise the app.
     return false;
   } catch (e) {
     console.warn('handleAndroidBack error:', e);
@@ -1542,13 +2240,14 @@ function slimQueueEntry(t) {
     version: t.version || '',
     artists: typeof t.artists === 'string'
       ? t.artists
-      : (Array.isArray(t.artists) ? t.artists.map(a => (a && a.name) || a).join(', ') : ''),
+      : (Array.isArray(t.artists) ? t.artists.map(a => (a && a.name) || a).join(', ') : (t.artist || '')),
     durationMs: t.durationMs || 0,
     coverUri: t.coverUri || t.cover || '',
     explicit: !!t.explicit,
     isLiberty: !!t.isLiberty,
-    albumId: t.albumId || t.albums?.[0]?.id || 0,
-    artistId: t.artistId || t.artists?.[0]?.id || null
+    // Wave and list entries keep the API track one level down in .track.
+    albumId: t.albumId || t.albums?.[0]?.id || t.track?.albumId || t.track?.albums?.[0]?.id || 0,
+    artistId: t.artistId || t.artists?.[0]?.id || t.track?.artists?.[0]?.id || null
   };
 }
 
@@ -1573,8 +2272,12 @@ function savePlaybackState(force = false) {
       // Persist batch attribution so feedback keeps working right after a restart.
       vibeBatchId: state.vibeBatchId || null,
       vibeBatchByTrack: state.vibeBatchByTrack || {},
+      // Rotor continuation point: after a restart the refill must continue the
+      // station instead of re-reading the batch we already queued.
+      vibeCursor: state.vibeCursor || null,
+      vibeCursorStation: state.vibeCursorStation || null,
       isShuffle: !!state.isShuffle,
-      isRepeat: !!state.isRepeat,
+      repeatMode: state.repeatMode || 'off',
       timestamp: now
     };
     localStorage.setItem('ym_last_session', JSON.stringify(dataToSave));
@@ -1593,7 +2296,7 @@ function savePlaybackState(force = false) {
         playbackContext: state.playbackContext || null,
         vibeMood: localStorage.getItem('ym_active_vibe_mood') || null,
         isShuffle: !!state.isShuffle,
-        isRepeat: !!state.isRepeat,
+        repeatMode: state.repeatMode || 'off',
         timestamp: Date.now()
       };
       localStorage.setItem('ym_last_session', JSON.stringify(fallback));
@@ -1614,11 +2317,32 @@ function restorePlaybackState() {
     state.queue = session.queue || [];
     state.queueIndex = session.queueIndex || 0;
     state.queueMode = session.queueMode || 'library';
+    // Sessions saved before the refill-race fix can still contain the same
+    // track twice ahead of the current one. Drop those upcoming duplicates so
+    // the first playback after the update does not repeat a track.
+    if (state.queueMode === 'vibe' && Array.isArray(state.queue)) {
+      const seen = new Set();
+      for (let i = 0; i <= state.queueIndex && i < state.queue.length; i++) {
+        const id = state.queue[i] && state.queue[i].id;
+        if (id != null) seen.add(String(id));
+      }
+      state.queue = state.queue.filter((t, i) => {
+        if (i <= state.queueIndex) return true;
+        const id = t && t.id;
+        if (id == null) return true;
+        const key = String(id);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
     state.currentStation = session.currentStation || 'user:onyourwave';
     // Restore Rotor batch attribution so feedback is not silently dropped after
     // a restart (the gate in sendFeedback needs a batch id).
     state.vibeBatchId = session.vibeBatchId || null;
     state.vibeBatchByTrack = session.vibeBatchByTrack || {};
+    state.vibeCursor = session.vibeCursor || null;
+    state.vibeCursorStation = session.vibeCursorStation || null;
     if (session.playbackContext) {
       state.playbackContext = session.playbackContext;
       updatePlaybackContextHeader(session.playbackContext.subtitle, session.playbackContext.title);
@@ -1628,26 +2352,32 @@ function restorePlaybackState() {
       syncVibeMoodUI(savedMood);
     }
     state.isShuffle = !!session.isShuffle;
-    state.isRepeat = !!session.isRepeat;
-
-    const btnShuffle = document.getElementById('btn-full-shuffle');
-    const btnRepeat = document.getElementById('btn-full-repeat');
-    if (btnShuffle) {
-      if (state.isShuffle) btnShuffle.classList.add('active');
-      else btnShuffle.classList.remove('active');
-    }
-    if (btnRepeat) {
-      if (state.isRepeat) btnRepeat.classList.add('active');
-      else btnRepeat.classList.remove('active');
-    }
+    state.repeatMode = ['off', 'all', 'one'].includes(session.repeatMode)
+      ? session.repeatMode
+      : (session.isRepeat ? 'one' : 'off');
+    updateModeButtons();
 
     state.isPlaying = false;
-    const track = session.track;
+    const saved = session.track;
+    let restoredCover = saved.cover || saved.coverUri || PLACEHOLDER_COVER;
+    if (restoredCover.includes('%%')) restoredCover = restoredCover.replace('%%', '400x400');
+    if (!restoredCover.startsWith('http') && restoredCover !== PLACEHOLDER_COVER) restoredCover = `https://${restoredCover}`;
+    const track = {
+      id: String(saved.id),
+      title: saved.title,
+      artist: saved.artist || (typeof saved.artists === 'string' ? saved.artists : '') || 'Unknown',
+      cover: restoredCover,
+      explicit: !!saved.explicit,
+      isLiberty: !!saved.isLiberty,
+      artistId: saved.artistId || null,
+      track: saved
+    };
     updateTrackUI(track);
     updatePlayButtons();
 
     const savedTime = session.currentTime || 0;
     const duration = session.duration || 0;
+    pendingResumePosition = savedTime;
     if (duration > 0 && dom.timeTotal) {
       dom.timeTotal.textContent = formatTime(duration);
     }
@@ -1663,8 +2393,9 @@ function restorePlaybackState() {
     }
 
     // Pre-stage stream URL into activePlayer without autoplaying
+    const restoreGeneration = playGeneration;
     fetchTrackStream(track.id).then(data => {
-      if (data && data.streamUrl) {
+      if (data && data.streamUrl && restoreGeneration === playGeneration && !activePlayer.getAttribute('src')) {
         activePlayer.src = data.streamUrl;
         activePlayer.currentTime = savedTime;
       }
@@ -1682,8 +2413,46 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') savePlaybackState(true);
 });
 
+function getTrackArtistList(info) {
+  if (!info) return [];
+  const candidates = [info.track?.artists, info.track?.track?.artists, info.artists];
+  for (const list of candidates) {
+    if (Array.isArray(list) && list.length && list[0] && typeof list[0] === 'object') {
+      const artists = list.filter(a => a && a.name).map(a => ({ id: a.id || null, name: a.name }));
+      if (artists.length) return artists;
+    }
+  }
+  const joined = info.artist || (typeof info.artists === 'string' ? info.artists : '');
+  const names = String(joined || '').split(', ').map(n => n.trim()).filter(n => n && n !== 'Unknown');
+  return names.map((name, i) => ({ id: i === 0 ? (info.artistId || null) : null, name }));
+}
+
+function renderFullArtistLinks(trackInfo) {
+  const artists = getTrackArtistList(trackInfo);
+  dom.fullArtist._artists = artists;
+  if (!artists.length) {
+    dom.fullArtist.textContent = trackInfo.artist || '';
+    return;
+  }
+  dom.fullArtist.innerHTML = artists
+    .map((a, i) => `<span class="artist-link" data-artist-index="${i}">${escapeHtml(a.name)}</span>`)
+    .join(', ');
+}
+
 function updateTrackUI(trackInfo) {
+  if (!trackInfo.cover) {
+    let c = trackInfo.coverUri || PLACEHOLDER_COVER;
+    if (c.includes('%%')) c = c.replace('%%', '400x400');
+    if (!c.startsWith('http') && c !== PLACEHOLDER_COVER) c = `https://${c}`;
+    trackInfo.cover = c;
+  }
+  if (!trackInfo.artist) {
+    trackInfo.artist = typeof trackInfo.artists === 'string'
+      ? trackInfo.artists
+      : (Array.isArray(trackInfo.artists) ? trackInfo.artists.map(a => (a && a.name) || a).join(', ') : '') || 'Unknown';
+  }
   state.currentTrack = trackInfo;
+  updateModeButtons();
   
   const badgeHtml = trackInfo.isLiberty ? `<span class="liberty-badge"><i class="bi bi-gem"></i></span>` : (trackInfo.explicit ? `<span class="explicit-badge">E</span>` : '');
   dom.miniTitle.innerHTML = `<span class="track-title-text">${escapeHtml(trackInfo.title)}</span>${badgeHtml}`;
@@ -1691,7 +2460,7 @@ function updateTrackUI(trackInfo) {
   dom.miniCover.src = trackInfo.cover;
   
   dom.fullTitle.innerHTML = `<span class="track-title-text">${escapeHtml(trackInfo.title)}</span>${badgeHtml}`;
-  dom.fullArtist.textContent = trackInfo.artist;
+  renderFullArtistLinks(trackInfo);
   
   if (trackInfo.cover.includes('1000x1000')) {
     dom.fullCover.src = trackInfo.cover;
@@ -1821,6 +2590,45 @@ if (dom.btnLike) {
 // playback or starts a fresh session, and the icon has to promise the same
 // thing. A track from a library/album/playlist must not paint the Wave button
 // as "now playing".
+const REPEAT_MODE_TOASTS = {
+  off: 'Повтор выключен',
+  all: 'Повтор очереди',
+  one: 'Повтор трека'
+};
+const REPEAT_MODE_LABELS = {
+  off: 'Повтор: выключен',
+  all: 'Повтор: вся очередь',
+  one: 'Повтор: этот трек'
+};
+
+function getRepeatMode() {
+  const mode = state.repeatMode || 'off';
+  if (mode === 'all' && state.queueMode === 'vibe') return 'off';
+  return mode;
+}
+
+function updateModeButtons() {
+  const repeatBtn = document.getElementById('btn-full-repeat');
+  if (repeatBtn) {
+    const mode = getRepeatMode();
+    repeatBtn.dataset.mode = mode;
+    repeatBtn.classList.toggle('active', mode !== 'off');
+    repeatBtn.setAttribute('aria-pressed', mode !== 'off' ? 'true' : 'false');
+    repeatBtn.setAttribute('aria-label', REPEAT_MODE_LABELS[mode]);
+    repeatBtn.title = REPEAT_MODE_LABELS[mode];
+  }
+  const shuffleBtn = document.getElementById('btn-full-shuffle');
+  if (shuffleBtn) {
+    shuffleBtn.classList.toggle('active', !!state.isShuffle);
+    shuffleBtn.setAttribute('aria-pressed', state.isShuffle ? 'true' : 'false');
+    const label = state.isShuffle
+      ? 'Перемешивание: включено'
+      : 'Перемешивание: выключено';
+    shuffleBtn.setAttribute('aria-label', label);
+    shuffleBtn.title = label;
+  }
+}
+
 function isPlainVibePlaying() {
   return state.queueMode === 'vibe'
     && (!state.currentStation || state.currentStation === 'user:onyourwave')
@@ -1862,6 +2670,11 @@ function bindAudioPlayerEvents(player) {
   });
   player.addEventListener('pause', (e) => {
     if (e.target !== activePlayer) return;
+    // The outgoing track reaching its end mid-crossfade is part of the
+    // transition, not a pause. Reporting it made the native session go PAUSED
+    // while the next track was already audible; the service then dropped its
+    // wake lock and stopped itself 5 minutes later, and the OS froze playback.
+    if (isCrossfading) return;
     if (typeof recordListeningProgress === 'function') recordListeningProgress();
     lastAudioSampleTime = null;
     state.isPlaying = false;
@@ -1875,6 +2688,16 @@ function bindAudioPlayerEvents(player) {
     if (e.target !== activePlayer) return;
     if (typeof recordListeningProgress === 'function') recordListeningProgress();
     checkAndTriggerCrossfade();
+  });
+  // The notification / lock-screen progress bar is extrapolated by the system
+  // from the last reported position. Anything that moves playback without a
+  // play/pause (seeking, buffering, stream recovery) has to be reported or the
+  // bar drifts away from the real position.
+  ['seeked', 'playing'].forEach(type => {
+    player.addEventListener(type, (e) => {
+      if (e.target !== activePlayer || isCrossfading) return;
+      syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, !activePlayer.paused, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
+    });
   });
   player.addEventListener('durationchange', (e) => {
     if (e.target !== activePlayer) return;
@@ -1907,6 +2730,227 @@ function bindAudioPlayerEvents(player) {
 }
 bindAudioPlayerEvents(playerA);
 bindAudioPlayerEvents(playerB);
+
+// Keeps the notification / lock-screen progress bar honest: the system
+// extrapolates it from the last reported position, so drift from buffering
+// or a missed update is corrected every 30 s. Also re-asserts the playing
+// state in case anything (crossfade, recovery) left the session out of sync.
+setInterval(() => {
+  if (isCrossfading || activePlayer.paused || !state.isPlaying) return;
+  syncNativeMedia(state.currentTrack?.title, state.currentTrack?.artist, true, (activePlayer.currentTime || 0) * 1000, (activePlayer.duration || 0) * 1000, state.currentTrack?.cover);
+}, 30000);
+
+const MAX_RECOVERIES_PER_TRACK = 2;
+const STALL_TIMEOUT_MS = 25000;
+const LOAD_TIMEOUT_MS = 30000;
+let playbackRecovery = { trackId: null, attempts: 0, busy: false, resumedAt: 0 };
+
+function waitForMetadata(player, timeoutMs = 15000) {
+  return new Promise(resolve => {
+    if (player.readyState >= 1) return resolve(true);
+    let timer = null;
+    const finish = (ok) => {
+      clearTimeout(timer);
+      player.removeEventListener('loadedmetadata', onOk);
+      player.removeEventListener('error', onErr);
+      resolve(ok);
+    };
+    const onOk = () => finish(true);
+    const onErr = () => finish(false);
+    timer = setTimeout(() => finish(false), timeoutMs);
+    player.addEventListener('loadedmetadata', onOk);
+    player.addEventListener('error', onErr);
+  });
+}
+
+async function reloadCurrentStream(position, autoplay) {
+  const track = state.currentTrack;
+  if (!track || !track.id) return false;
+  const generation = playGeneration;
+  let url = track.track?.offlineUrl || null;
+  if (!url) {
+    try {
+      const data = await fetchTrackStream(String(track.id), true);
+      url = data && data.streamUrl;
+    } catch (e) {
+      console.warn('[Recovery] stream lookup failed:', e);
+      return isNetworkError(e) ? 'network' : false;
+    }
+  }
+  if (!url || generation !== playGeneration) return false;
+
+  const player = activePlayer;
+  player.src = url;
+  if (position > 1) {
+    const ok = await waitForMetadata(player);
+    if (generation !== playGeneration || player !== activePlayer) return false;
+    if (!ok) return false;
+    try {
+      const dur = player.duration;
+      player.currentTime = (dur && isFinite(dur)) ? Math.min(position, Math.max(dur - 1, 0)) : position;
+    } catch (e) {}
+  }
+  if (!autoplay) return true;
+  try {
+    await player.play();
+    return generation === playGeneration;
+  } catch (e) {
+    console.warn('[Recovery] play() failed:', e);
+    return false;
+  }
+}
+
+async function recoverPlayback(reason) {
+  const track = state.currentTrack;
+  if (!track || !track.id || playbackRecovery.busy) return;
+  const idStr = String(track.id);
+  if (playbackRecovery.trackId !== idStr) {
+    playbackRecovery = { trackId: idStr, attempts: 0, busy: false, resumedAt: 0 };
+  }
+  const position = activePlayer.currentTime || pendingResumePosition || 0;
+  const generation = playGeneration;
+  console.warn(`[Recovery] ${reason} on track ${idStr} at ${Math.floor(position)}s (attempt ${playbackRecovery.attempts + 1})`);
+
+  if (playbackRecovery.attempts >= MAX_RECOVERIES_PER_TRACK) {
+    pendingLoad = null;
+    state.isPlaying = false;
+    updatePlayButtons();
+    const canAdvance = state.queueMode === 'vibe' || state.queue.length > 1;
+    showToast(canAdvance ? 'Трек не загружается, переключаю дальше' : 'Не удалось загрузить трек', 'bi-exclamation-circle');
+    if (canAdvance) whenOnline(() => { if (generation === playGeneration) playNext(false); });
+    return;
+  }
+
+  playbackRecovery.attempts++;
+  playbackRecovery.busy = true;
+  pendingResumePosition = position;
+  let ok = false;
+  try {
+    if (navigator.onLine === false) {
+      await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (generation !== playGeneration) return;
+    }
+    ok = await reloadCurrentStream(position, true);
+  } finally {
+    playbackRecovery.busy = false;
+  }
+  if (generation !== playGeneration) return;
+  if (ok === true) {
+    pendingResumePosition = 0;
+    playbackRecovery.resumedAt = activePlayer.currentTime || position;
+    return;
+  }
+  let delay = 1500;
+  if (ok === 'network') {
+    playbackRecovery.attempts--;
+    playbackRecovery.networkFails = (playbackRecovery.networkFails || 0) + 1;
+    if (playbackRecovery.networkFails === 1) showToast('Нет соединения. Продолжу, когда сеть появится', 'bi-wifi-off');
+    delay = Math.min(2000 * Math.pow(2, playbackRecovery.networkFails - 1), 15000);
+  }
+  playbackRecovery.retryPending = true;
+  const recovery = playbackRecovery;
+  setTimeout(() => {
+    recovery.retryPending = false;
+    if (generation === playGeneration) recoverPlayback(reason);
+  }, delay);
+}
+
+function handlePlayerError(e) {
+  const player = e.target;
+  const err = player.error;
+  if (!player.getAttribute('src')) return;
+  if (err && err.code === 1) return;
+  console.warn('[Audio] error', err && err.code, err && err.message);
+
+  if (player !== activePlayer) {
+    if (isCrossfading) resetCrossfadeState();
+    preloadedTrack = null;
+    preloadPromise = null;
+    try { player.removeAttribute('src'); } catch (_) {}
+    return;
+  }
+  if (playbackRecovery.busy) return;
+  if (isCrossfading) resetCrossfadeState();
+
+  if (state.isPlaying || pendingLoad) {
+    recoverPlayback('error');
+  } else {
+    pendingResumePosition = player.currentTime || pendingResumePosition;
+    try { player.removeAttribute('src'); } catch (_) {}
+  }
+}
+playerA.addEventListener('error', handlePlayerError);
+playerB.addEventListener('error', handlePlayerError);
+[playerA, playerB].forEach(player => {
+  player.addEventListener('playing', (e) => {
+    if (e.target === activePlayer) pendingLoad = null;
+  });
+});
+
+let stallWatch = { pos: -1, since: 0 };
+setInterval(() => {
+  const now = Date.now();
+
+  if (pendingLoad && pendingLoad.generation === playGeneration && !state.isPlaying &&
+      now - pendingLoad.since > LOAD_TIMEOUT_MS && !playbackRecovery.busy && !playbackRecovery.retryPending) {
+    pendingLoad.since = now;
+    recoverPlayback('load timeout');
+    return;
+  }
+
+  if (!state.isPlaying || isCrossfading || playbackRecovery.busy || playbackRecovery.retryPending || !activePlayer.getAttribute('src')) {
+    stallWatch = { pos: -1, since: 0 };
+    return;
+  }
+  const pos = activePlayer.currentTime || 0;
+  if (Math.abs(pos - stallWatch.pos) > 0.2) {
+    stallWatch = { pos, since: now };
+    if (playbackRecovery.attempts && pos - playbackRecovery.resumedAt > 30) playbackRecovery.attempts = 0;
+    return;
+  }
+  if (stallWatch.since && now - stallWatch.since > STALL_TIMEOUT_MS) {
+    stallWatch = { pos: -1, since: 0 };
+    recoverPlayback('stall');
+  }
+}, 5000);
+
+// Keep the native foreground service in sync while audio is really running.
+// A missed state update (track change, crossfade, audio focus) used to leave the
+// service thinking playback was paused: it released the wake lock and stopped
+// itself after five minutes, which killed background playback. A cheap
+// heartbeat also refreshes the seek bar in the notification. Timers may be
+// throttled in the background, but well under the service's five-minute idle
+// timeout.
+setInterval(() => {
+  if (!state.isPlaying) return;
+  if (!activePlayer || activePlayer.paused || !activePlayer.getAttribute('src')) return;
+  syncNativeMedia(
+    state.currentTrack?.title,
+    state.currentTrack?.artist,
+    true,
+    (activePlayer.currentTime || 0) * 1000,
+    (activePlayer.duration || 0) * 1000,
+    state.currentTrack?.cover
+  );
+}, 20000);
+
+async function resumePlayback() {
+  if (!state.currentTrack || !state.currentTrack.id) return false;
+  if (activePlayer.getAttribute('src') && !activePlayer.error) {
+    try {
+      await activePlayer.play();
+      return true;
+    } catch (e) {
+      if (e && e.name === 'NotAllowedError') return false;
+      console.warn('[Resume] play() failed, reloading stream:', e);
+    }
+  }
+  const position = activePlayer.currentTime || pendingResumePosition || 0;
+  const ok = await reloadCurrentStream(position, true);
+  if (ok) pendingResumePosition = 0;
+  return ok;
+}
 
 // Format time utility
 function formatTime(seconds) {
@@ -2014,9 +3058,10 @@ state.vibeHistory = loadVibeHistory();
 
 // --- Anti-loop deduplication engine ---
 // Rotor is free to recommend a track we already played. We keep a persisted,
-// ordered history and never enqueue anything that is in it, unless the whole
-// candidate batch is already known — then we fall back to the least-recently
-// played candidates so playback never stalls.
+// ordered history and never enqueue anything that is in it. When a whole batch
+// is already known, we advance the Rotor cursor and ask again instead of
+// replaying it — a repeated batch means the station is stuck, not that there is
+// no more music.
 const VIBE_DEDUP_LIMIT = 1000; // how many history ids we consider "recent enough" to avoid
 
 function vibeHistoryAdd(trackId) {
@@ -2038,9 +3083,13 @@ function vibeIsKnown(trackId) {
 }
 
 /**
- * Filter a freshly fetched Rotor batch against everything we must not repeat.
+ * Strict filter: every track already played (within `lookback`) or explicitly
+ * excluded (queue / seed) is dropped. Returns [] when Rotor only sent repeats;
+ * callers then decide how far to relax. Keeping the strict and relaxed paths
+ * separate matters: the old fallback silently returned the repeated batch, so
+ * the Wave kept cycling through the same handful of songs.
  * @param {Array} candidates raw normalised tracks from YandexClient.getVibe
- * @param {Set<string>} extraIds additional ids to exclude (e.g. current queue)
+ * @param {Set<string>|Array<string>} extraIds additional ids to exclude (e.g. current queue)
  * @param {number} lookback how many trailing history entries count as "too recent"
  */
 function dedupeVibeBatch(candidates, extraIds, lookback = VIBE_DEDUP_LIMIT) {
@@ -2052,18 +3101,80 @@ function dedupeVibeBatch(candidates, extraIds, lookback = VIBE_DEDUP_LIMIT) {
   const blocked = new Set(recent);
   if (extraIds) extraIds.forEach(id => blocked.add(String(id)));
 
-  let fresh = list.filter(t => !blocked.has(String(t.id)));
-  if (fresh.length > 0) return fresh;
+  const seen = new Set();
+  return list.filter(t => {
+    const id = String(t.id);
+    if (blocked.has(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
 
-  // Everything is a repeat. Relax in stages so playback keeps going, but always
-  // prefer the candidates we have not heard for the longest time (they are at
-  // the head of the history array, so a plain order-preserving filter scores best).
-  const older = new Set(historyArr.slice(0, Math.max(0, historyArr.length - lookback)).map(String));
-  fresh = list.filter(t => !older.has(String(t.id)));
-  if (fresh.length > 0) return fresh;
+/**
+ * Last-resort ordering used only when Rotor itself keeps returning known tracks:
+ * tracks heard longest ago (or never heard) go first, so a forced replay never
+ * replays the current queue or the immediately previous tracks.
+ */
+function leastRecentlyPlayedVibeTracks(candidates, extraIds, limit = 20) {
+  const list = Array.isArray(candidates) ? candidates.filter(t => t && t.id) : [];
+  if (list.length === 0) return [];
 
-  // Absolute last resort: only avoid the track that is playing right now.
-  return list;
+  const blocked = new Set();
+  if (extraIds) extraIds.forEach(id => blocked.add(String(id)));
+  const historyPos = new Map();
+  Array.from(state.vibeHistory || []).forEach((id, idx) => historyPos.set(String(id), idx));
+
+  const seen = new Set();
+  return list
+    .filter(t => {
+      const id = String(t.id);
+      if (blocked.has(id) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .map((track, order) => {
+      const id = String(track.id);
+      // Never played => -1, sorted before the oldest history entry.
+      const rank = historyPos.has(id) ? historyPos.get(id) : -1;
+      return { track, rank, order };
+    })
+    .sort((a, b) => (a.rank - b.rank) || (a.order - b.order))
+    .slice(0, Math.max(1, limit))
+    .map(item => item.track);
+}
+
+/**
+ * Append tracks to the live Wave queue while re-checking it at append time.
+ * Refills snapshot the queue before awaiting Rotor, so two overlapping refills
+ * (a background preload and the end-of-queue fallback) can both append the same
+ * batch. That made a track play twice, and with a slow request up to three
+ * times in a row. Filtering here, against the queue as it is right now, closes
+ * that race no matter how many requests were in flight.
+ * @returns {Array} the tracks actually appended
+ */
+function appendFreshVibeTracks(tracks) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const queued = new Set((state.queue || []).map(t => t && String(t.id)));
+  // The track that is playing right now must never be queued again, even if a
+  // restored/pruned queue no longer contains it.
+  if (state.currentTrack && state.currentTrack.id) queued.add(String(state.currentTrack.id));
+  const added = [];
+  tracks.forEach(t => {
+    if (!t || !t.id) return;
+    const id = String(t.id);
+    if (queued.has(id)) return;
+    queued.add(id);
+    added.push(t);
+  });
+  if (added.length > 0) state.queue = (state.queue || []).concat(added);
+  return added;
+}
+
+// Numeric object keys are enumerated in ascending order, not insertion order, so
+// pruning Object.keys() would drop the lowest track ids instead of the oldest
+// entries. Prefixing keeps the map ordered by the moment a track was seen.
+function vibeBatchKey(trackId) {
+  return 't' + String(trackId);
 }
 
 function rememberVibeBatch(tracks, batchId) {
@@ -2071,45 +3182,214 @@ function rememberVibeBatch(tracks, batchId) {
   state.vibeBatchId = batchId;
   state.vibeBatchByTrack = state.vibeBatchByTrack || {};
   (tracks || []).forEach(t => {
-    if (t && t.id) state.vibeBatchByTrack[String(t.id)] = batchId;
+    if (!t || !t.id) return;
+    const key = vibeBatchKey(t.id);
+    // Re-inserting moves the key to the tail, so pruning below removes the
+    // least recently attributed tracks first.
+    delete state.vibeBatchByTrack[key];
+    state.vibeBatchByTrack[key] = batchId;
   });
+  // Attribution is persisted with the session; without pruning the map grows
+  // with every wave refill until localStorage starts throwing quota errors.
+  const keys = Object.keys(state.vibeBatchByTrack);
+  if (keys.length > VIBE_DEDUP_LIMIT) {
+    keys.slice(0, keys.length - VIBE_DEDUP_LIMIT).forEach(k => {
+      delete state.vibeBatchByTrack[k];
+    });
+  }
+}
+
+// Attribute tracks that do not have a batch id yet (e.g. forced replay from the
+// fallback pool) without overwriting the correct id of tracks from other batches.
+function rememberdVibeBatchId(trackId) {
+  if (!trackId) return null;
+  const byTrack = state.vibeBatchByTrack || {};
+  return byTrack[vibeBatchKey(trackId)]
+    // Plain numeric keys come from sessions saved before the prefixed keys.
+    || byTrack[String(trackId)]
+    || null;
+}
+
+function ensureVibeBatch(tracks, batchId) {
+  if (!batchId) return;
+  const missing = (tracks || []).filter(t => t && t.id && !rememberdVibeBatchId(t.id));
+  if (missing.length) rememberVibeBatch(missing, batchId);
 }
 
 function vibeBatchForTrack(trackId) {
-  const byTrack = state.vibeBatchByTrack || {};
-  if (trackId && byTrack[String(trackId)]) return byTrack[String(trackId)];
-  return state.vibeBatchId || null;
+  if (!trackId) return state.vibeBatchId || null;
+  return rememberdVibeBatchId(trackId) || state.vibeBatchId || null;
+}
+
+// --- Rotor continuation cursor ---
+// `queue=<trackId>` is the track Rotor should continue AFTER. The first request
+// of a refill uses the track that is actually playing, as the API documents.
+// When the station answers with an already-known window (the usual cause of
+// "the Wave repeats itself"), the loader walks forward through the chain using
+// the last track of each raw response instead of replaying that window.
+function getVibeCursor(station) {
+  const cleanStation = station || 'user:onyourwave';
+  if (state.vibeCursorStation && state.vibeCursorStation !== cleanStation) return null;
+  return state.vibeCursor || null;
+}
+
+function setVibeCursor(station, trackId) {
+  state.vibeCursorStation = station || 'user:onyourwave';
+  state.vibeCursor = trackId ? String(trackId) : null;
+}
+
+/**
+ * Pull consecutive Rotor batches until `minFresh` unheard tracks are collected
+ * or the station stops advancing. Each request moves the cursor to the last
+ * track of the raw response, so a fully-known batch merely makes us ask one step
+ * further instead of ending (or looping) the Wave.
+ *
+ * Deliberately side-effect free: the cursor and batch attribution are returned
+ * and only applied by the caller once it knows the response still belongs to the
+ * current session/mood. Writing them here let a slow, already-superseded request
+ * move the live cursor and misattribute feedback.
+ * @returns {Promise<{tracks: Array, pool: Array, data: Object|null, cursor: string|null, batches: Array<{batchId: string, tracks: Array}>}>}
+ */
+async function loadVibeTracksFromRotor(options = {}) {
+  const station = options.station || 'user:onyourwave';
+  const maxRequests = Math.max(1, options.maxRequests || 3);
+  const minFresh = Math.max(1, options.minFresh || 5);
+  const lookback = options.lookback || VIBE_DEDUP_LIMIT;
+
+  const excludeIds = new Set();
+  if (options.excludeIds) options.excludeIds.forEach(id => excludeIds.add(String(id)));
+
+  let cursor = options.anchor !== undefined ? options.anchor : getVibeCursor(station);
+  if (cursor) cursor = String(cursor);
+
+  const fresh = [];
+  const pool = [];
+  const batches = [];
+  const poolIds = new Set();
+  const visitedCursors = new Set();
+  let lastData = null;
+
+  for (let attempt = 0; attempt < maxRequests; attempt++) {
+    if (cursor && visitedCursors.has(cursor)) break;
+    if (cursor) visitedCursors.add(cursor);
+
+    let data;
+    try {
+      data = await YandexClient.getVibe(state.token, cursor, station);
+    } catch (e) {
+      // The first request must surface the error (startVibe shows a toast);
+      // a failed continuation retry just stops the loop with what we have.
+      if (attempt === 0) throw e;
+      break;
+    }
+    if (!data) break;
+    lastData = data;
+
+    const raw = Array.isArray(data.tracks) ? data.tracks : [];
+    raw.forEach(t => {
+      if (!t || !t.id) return;
+      const id = String(t.id);
+      if (poolIds.has(id)) return;
+      poolIds.add(id);
+      pool.push(t);
+    });
+
+    const batchFresh = dedupeVibeBatch(raw, excludeIds, lookback);
+    batchFresh.forEach(t => {
+      const id = String(t.id);
+      if (excludeIds.has(id)) return;
+      excludeIds.add(id);
+      fresh.push(t);
+    });
+    if (data.batchId) batches.push({ batchId: data.batchId, tracks: batchFresh });
+
+    // Rotor's own last id is authoritative (it may account for service items
+    // we filtered out); the raw last track is the fallback for the local API,
+    // which does not return lastTrackId.
+    const nextCursor = data.lastTrackId
+      ? String(data.lastTrackId)
+      : (raw.length ? String(raw[raw.length - 1].id) : null);
+
+    if (!nextCursor || (cursor && nextCursor === cursor)) break;
+    cursor = nextCursor;
+
+    if (fresh.length >= minFresh) break;
+  }
+
+  return { tracks: fresh, pool, data: lastData, cursor, batches };
+}
+
+// Commit a completed Rotor load to the live session state. Callers must only do
+// this after their staleness check (mood/session generation).
+function applyVibeLoad(loaded, station) {
+  if (!loaded) return;
+  if (loaded.cursor) setVibeCursor(station || 'user:onyourwave', loaded.cursor);
+  (loaded.batches || []).forEach(batch => {
+    rememberVibeBatch(batch.tracks, batch.batchId);
+  });
 }
 
 async function startVibe() {
   if (state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave') && state.queue.length > 0 && state.queueIndex < state.queue.length) {
     // If already in standard Vibe mode, just toggle play/pause
     if (state.isPlaying) return activePlayer.pause();
-    return activePlayer.play();
+    dom.vibePlayBtn.innerHTML = '<i class="bi bi-hourglass-split"></i>';
+    if (await resumePlayback()) return;
   }
   
   // Otherwise, stop current track and start a fresh Vibe session
   activePlayer.pause();
   state.currentStation = 'user:onyourwave';
-  updatePlaybackContextHeader('ИГРАЕТ ИЗ ВОЛНЫ', 'Моя Волна');
+  // Invalidate refills that are still in flight for the previous session, so
+  // they cannot append their tracks to the queue we are about to build. The
+  // returned value also marks this session: a slower, older startVibe()/
+  // startTrackVibe()/mood switch must not overwrite the newer one below.
+  const sessionSeq = ++state.moodRequestSeq;
+  // Drop any refill still in flight for the abandoned session. It checks
+  // moodRequestSeq after its await and will not append, but the new queue must
+  // be allowed to start its own refill immediately.
+  vibeRefillPromise = null;
+  state.isFetchingVibe = false;
+  state.vibeBatchId = null;
+  state.vibeBatchByTrack = {};
+  // A new session starts from the station's current position, not from a
+  // cursor that belonged to the queue we are abandoning.
+  setVibeCursor('user:onyourwave', null);
+  updatePlaybackContextHeader('ИГРАЕТ ИЗ ВОЛНЫ', vibeSeeds().length ? `Моя Волна • ${vibeSettingsLabel()}` : 'Моя Волна');
   dom.vibePlayBtn.innerHTML = '<i class="bi bi-hourglass-split"></i>';
   
   try {
-    let data = await YandexClient.getVibe(state.token, null, 'user:onyourwave');
-    
-    if (data.shadowbanned) {
+    // Ask for several consecutive batches if the first ones are already known.
+    const loaded = await loadVibeTracksFromRotor({
+      station: 'user:onyourwave',
+      anchor: null,
+      minFresh: 8,
+      maxRequests: 4
+    });
+    if (sessionSeq !== state.moodRequestSeq) {
+      // Another session started while Rotor was answering; let it own the UI.
+      updatePlayButtons();
+      return;
+    }
+    applyVibeLoad(loaded, 'user:onyourwave');
+    const data = loaded.data;
+
+    if (data && data.shadowbanned && loaded.tracks.length === 0 && loaded.pool.length === 0) {
       showToast('Яндекс ограничил аккаунт. Попробуйте сменить станцию', 'bi-exclamation-triangle');
       dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
       return;
     }
-    
-    let tracks = data.tracks || [];
-    // Avoid everything already played. Falls back gracefully inside the helper.
-    let freshTracks = dedupeVibeBatch(tracks, null, VIBE_DEDUP_LIMIT);
+
+    // Last resort: every batch Rotor sent is already in the history. Play the
+    // tracks we heard longest ago instead of the same recent ones again.
+    let freshTracks = loaded.tracks;
+    if (freshTracks.length === 0 && loaded.pool.length > 0) {
+      freshTracks = leastRecentlyPlayedVibeTracks(loaded.pool, null, 10);
+      ensureVibeBatch(freshTracks, data && data.batchId);
+    }
     
     if (freshTracks.length > 0) {
       state.queueMode = 'vibe';
-      rememberVibeBatch(freshTracks, data.batchId);
       state.queue = freshTracks;
       state.queueIndex = 0;
       
@@ -2128,48 +3408,77 @@ async function startVibe() {
       dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
     }
   } catch (e) {
+    if (sessionSeq !== state.moodRequestSeq) return; // superseded; do not show its error
     console.error("Vibe start error", e);
     showToast('Ошибка загрузки Волны', 'bi-exclamation-circle');
     dom.vibePlayBtn.innerHTML = '<i class="bi bi-play-fill"></i>';
   }
 }
 
-async function fetchMoreVibeTracks() {
-  if (state.isFetchingVibe) return;
+// A background preload and the end-of-queue fallback can request more Wave
+// tracks at the same time. Both used to snapshot the queue before awaiting
+// Rotor, so they appended the same batch twice. Share the in-flight request
+// instead: whoever asks second awaits the same promise and sees the appended
+// tracks. This also avoids burning two Rotor requests for one refill.
+let vibeRefillPromise = null;
+
+function fetchMoreVibeTracks() {
+  if (vibeRefillPromise) return vibeRefillPromise;
+  const requestSeq = state.moodRequestSeq;
   state.isFetchingVibe = true;
+  const promise = fetchMoreVibeTracksOnce(requestSeq);
+  vibeRefillPromise = promise;
+  const clear = () => {
+    // A mood/session switch may already have replaced the slot; only the owner
+    // may clear it (and the busy flag).
+    if (vibeRefillPromise !== promise) return;
+    vibeRefillPromise = null;
+    state.isFetchingVibe = false;
+  };
+  promise.then(clear, clear);
+  return promise;
+}
+
+async function fetchMoreVibeTracksOnce(requestSeq) {
   // Captured before the awaits: if the user switches the mood while this
   // refill is in flight, state.moodRequestSeq moves on and every track below
   // belongs to the previous mood. Appending them would undo the switch.
-  const requestSeq = state.moodRequestSeq;
   try {
     const station = state.currentStation || 'user:onyourwave';
-    // Use the track that actually played/is playing (registered with Rotor feedback)
-    const currentTr = state.currentTrack || state.queue[state.queueIndex];
-    const trackForQueue = currentTr ? currentTr.id : null;
-    let data = await YandexClient.getVibe(state.token, trackForQueue, station);
-    if (requestSeq !== state.moodRequestSeq) return;
-
     const existingIds = new Set(state.queue.map(t => String(t.id)));
-    let freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
+    // Rotor's documented anchor is the track that was playing before the new
+    // ones (`queue=<trackId>`). A stale window answered for the same anchor is
+    // then advanced past inside the helper, using the tail of each response.
+    const currentTr = state.currentTrack || state.queue[state.queueIndex];
+    const anchor = currentTr ? currentTr.id : getVibeCursor(station);
 
-    // If Rotor returned duplicates, request fresh recommendation batch without queue
-    if (freshTracks.length === 0) {
-      data = await YandexClient.getVibe(state.token, null, station);
-      if (requestSeq !== state.moodRequestSeq) return;
-      freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
+    const loaded = await loadVibeTracksFromRotor({
+      station,
+      anchor,
+      excludeIds: existingIds,
+      minFresh: 5,
+      maxRequests: 3
+    });
+    if (requestSeq !== state.moodRequestSeq) return;
+    applyVibeLoad(loaded, station);
+
+    let freshTracks = loaded.tracks;
+    let usedFallback = false;
+    if (freshTracks.length === 0 && loaded.pool.length > 0) {
+      // Rotor insists on repeats. Append the least recently played ones so the
+      // wave keeps going, but never tracks that are already in the queue.
+      freshTracks = leastRecentlyPlayedVibeTracks(loaded.pool, existingIds, 10);
+      usedFallback = true;
     }
 
-    // If still empty, ask with a seeded queue anchored on an older track
-    if (freshTracks.length === 0) {
-      const anchor = state.queue[Math.max(0, state.queueIndex - 5)];
-      data = await YandexClient.getVibe(state.token, anchor ? anchor.id : null, station);
-      if (requestSeq !== state.moodRequestSeq) return;
-      freshTracks = dedupeVibeBatch(data && data.tracks, existingIds);
+    // Re-check the live queue: another refill may have appended these tracks
+    // while this request was awaiting Rotor.
+    const added = appendFreshVibeTracks(freshTracks);
+    if (usedFallback && added.length > 0) {
+      ensureVibeBatch(added, loaded.data && loaded.data.batchId);
     }
 
-    if (freshTracks.length > 0) {
-      rememberVibeBatch(freshTracks, data && data.batchId);
-      state.queue = state.queue.concat(freshTracks);
+    if (added.length > 0) {
       // Prune played tracks far in the past to avoid unbounded queue growth.
       // History (persisted, 1000 entries) is what actually prevents repeats,
       // so dropping old queue entries here is now safe.
@@ -2181,8 +3490,6 @@ async function fetchMoreVibeTracks() {
     }
   } catch(e) {
     console.error("Failed to fetch more vibe tracks", e);
-  } finally {
-    state.isFetchingVibe = false;
   }
 }
 
@@ -2213,17 +3520,38 @@ async function startTrackVibe(seedTrack) {
   }
   state.queueMode = 'vibe';
   state.currentStation = 'track:' + trackId;
+  // Abandon refills that belong to the previous station/mood. The returned
+  // value marks this session so a slower, older request cannot take over.
+  const sessionSeq = ++state.moodRequestSeq;
+  vibeRefillPromise = null;
+  state.isFetchingVibe = false;
+  state.vibeBatchId = null;
+  state.vibeBatchByTrack = {};
+  setVibeCursor(state.currentStation, null);
   updatePlaybackContextHeader('ВОЛНА ПО ТРЕКУ', trackTitle);
   showToast(`Запущена Волна по треку: ${trackTitle}`);
 
   try {
-    const data = await YandexClient.getVibe(state.token, null, state.currentStation);
-    if (data.shadowbanned) {
+    // A track station is independent of "Моя Волна": give it its own cursor
+    // (set above) and advance through known batches like the main wave.
+    const loaded = await loadVibeTracksFromRotor({
+      station: state.currentStation,
+      anchor: null,
+      excludeIds: [String(trackId)],
+      minFresh: 8,
+      maxRequests: 3,
+      lookback: 100
+    });
+    if (sessionSeq !== state.moodRequestSeq) return; // a newer session won
+    applyVibeLoad(loaded, state.currentStation);
+    // The seed track itself is never part of the response, so attribute feedback
+    // for it to the first batch of the chain — that is the batch Rotor built
+    // around this very track.
+    ensureVibeBatch([{ id: trackId }], loaded.batches[0] && loaded.batches[0].batchId);
+    const data = loaded.data;
+    if (data && data.shadowbanned && loaded.tracks.length === 0 && loaded.pool.length === 0) {
       showToast('Яндекс вернул пустую Волну');
     }
-
-    state.vibeBatchByTrack = {};
-    rememberVibeBatch([{ id: trackId }], data.batchId);
 
     let coverUrl = seedTrack.coverUri || rawTrack.coverUri || '';
     if (coverUrl.includes('%%')) coverUrl = `https://${coverUrl.replace('%%', '400x400')}`;
@@ -2245,9 +3573,11 @@ async function startTrackVibe(seedTrack) {
     };
 
     // The seed track is intentionally first, so exclude it before deduping.
-    const excluded = new Set([String(trackId)]);
-    let waveTracks = dedupeVibeBatch(data.tracks, excluded, 100);
-    rememberVibeBatch(waveTracks, data.batchId);
+    let waveTracks = loaded.tracks;
+    if (waveTracks.length === 0 && loaded.pool.length > 0) {
+      waveTracks = leastRecentlyPlayedVibeTracks(loaded.pool, [String(trackId)], 10);
+    }
+    ensureVibeBatch(waveTracks, data && data.batchId);
     state.queue = [initialTrack, ...waveTracks];
     state.queueIndex = 0;
 
@@ -2261,6 +3591,7 @@ async function startTrackVibe(seedTrack) {
       playQueueTrack(initialTrack);
     }
   } catch (err) {
+    if (sessionSeq !== state.moodRequestSeq) return; // a newer session took over
     console.error('Error starting track wave:', err);
     showToast('Ошибка запуска Волны по треку');
     state.queue = [seedTrack];
@@ -2270,14 +3601,23 @@ async function startTrackVibe(seedTrack) {
 }
 
 // UI Play Toggles
+// A pause in the middle of a crossfade must stop both tracks, and must happen
+// after the crossfade flag is cleared so the pause handler reports it.
+function cancelCrossfadeForPause() {
+  if (!isCrossfading) return;
+  resetCrossfadeState();
+  try { (activePlayer === playerA ? playerB : playerA).pause(); } catch (_) {}
+}
+
 function handlePlayToggle(e) {
   if (e && e.stopPropagation) e.stopPropagation();
   if (!state.currentTrack) return;
   clearNoisyAutoResume();
   if (state.isPlaying) {
+    cancelCrossfadeForPause();
     activePlayer.pause();
   } else {
-    activePlayer.play();
+    resumePlayback().then(ok => { if (!ok) updatePlayButtons(); });
   }
 }
 
@@ -2309,23 +3649,36 @@ const btnShuffle = document.getElementById('btn-full-shuffle');
 const btnRepeat = document.getElementById('btn-full-repeat');
 if (btnShuffle) btnShuffle.addEventListener('click', () => {
   state.isShuffle = !state.isShuffle;
-  if (state.isShuffle) {
-    btnShuffle.classList.add('active');
-  } else {
-    btnShuffle.classList.remove('active');
-  }
-  state.nextShuffleIndex = null;
+  shuffleReset();
+  updateModeButtons();
+  showToast(state.isShuffle ? 'Перемешивание включено' : 'Перемешивание выключено', 'bi-shuffle');
+  dropStalePreload();
   preloadNextTrack();
+  savePlaybackState(true);
 });
 if (btnRepeat) btnRepeat.addEventListener('click', () => {
-  state.isRepeat = !state.isRepeat;
-  if (state.isRepeat) {
-    btnRepeat.classList.add('active');
-  } else {
-    btnRepeat.classList.remove('active');
-  }
+  const current = getRepeatMode();
+  const cycle = state.queueMode === 'vibe' ? ['off', 'one'] : ['off', 'all', 'one'];
+  const next = cycle[(cycle.indexOf(current) + 1) % cycle.length];
+  state.repeatMode = next;
+  updateModeButtons();
+  showToast(REPEAT_MODE_TOASTS[next], next === 'one' ? 'bi-repeat-1' : 'bi-repeat');
+  dropStalePreload();
   preloadNextTrack();
+  savePlaybackState(true);
 });
+
+updateModeButtons();
+
+function dropStalePreload() {
+  const wanted = getNextTrack();
+  if (preloadedTrack && (!wanted || String(wanted.id) !== String(preloadedTrack.id))) {
+    preloadPlayer.pause();
+    preloadPlayer.removeAttribute('src');
+    preloadedTrack = null;
+    preloadPromise = null;
+  }
+}
 
 // Search Logic
 const searchInput = document.getElementById('search-input');
@@ -2414,9 +3767,10 @@ function renderSearchResults(data) {
       div.addEventListener('click', (e) => {
         if (e.target.classList.contains('track-dots') || e.target.closest('.track-dots')) return;
         state.queueMode = 'library';
+        updatePlaybackContextHeader('ИГРАЕТ ИЗ ПОИСКА', (searchInput && searchInput.value.trim()) || 'Поиск');
         state.queue = tracks.map(tr => tr.track);
         state.queueIndex = tracks.findIndex(tr => tr.id === t.id);
-        playTrack(t.id, t.title, t.artists, t.coverUri || PLACEHOLDER_COVER);
+        playTrack(t.id, t.title, t.artists, t.coverUri || PLACEHOLDER_COVER, t.explicit, t.isLiberty, t.track?.artists?.[0]?.id || null, t);
       });
       
       searchResults.appendChild(div);
@@ -2459,6 +3813,7 @@ const albumTracksList = document.getElementById('album-tracks-list');
 const btnAlbumPlay = document.getElementById('btn-album-play');
 let currentAlbumTracks = [];
 let currentAlbumArtistId = null;
+let currentAlbumId = null;
 
 if (btnCloseAlbum) {
   btnCloseAlbum.addEventListener('click', () => {
@@ -2484,6 +3839,7 @@ async function openAlbum(id, title, coverUri) {
   albumTracksList.innerHTML = '<div style="text-align:center; padding: 20px;">Загрузка треков...</div>';
   currentAlbumTracks = [];
   currentAlbumArtistId = null;
+  currentAlbumId = id;
 
   try {
     const data = await YandexClient.getAlbum(id, state.token);
@@ -2639,13 +3995,188 @@ if (btnPlaylistPlay) {
   });
 }
 
+// Artist page state. Each openArtist() makes a new object, so a page that is
+// still loading for an artist the user already left can tell it is stale, and
+// an artist queue keeps paging through its own artist after the user browses
+// elsewhere.
+const ARTIST_TRACKS_PAGE_SIZE = 100;
+const ARTIST_TRACKS_COLLAPSED = 10;
+let artistPage = null;
+
+function artistQueueItem(tr) {
+  return { ...(tr.track || {}), id: tr.id, title: tr.title, isLiberty: tr.isLiberty, explicit: tr.explicit, artists: tr.artists, coverUri: tr.coverUri };
+}
+
+// Loads the next page of src's tracks (everything the artist has, most popular
+// first) and appends it to src.tracks. Returns the newly added tracks.
+async function loadMoreArtistTracks(src) {
+  if (!src || src.loading || !src.hasMore) return [];
+  src.loading = true;
+  if (src === artistPage) renderArtistTracks();
+  try {
+    const res = await YandexClient.getArtistTracks(src.artistId, state.token, src.nextPage, ARTIST_TRACKS_PAGE_SIZE);
+    const seen = new Set(src.tracks.map(t => String(t.id)));
+    const added = (res.tracks || []).filter(t => t && t.id && !seen.has(String(t.id)));
+    src.tracks.push(...added);
+    src.total = res.total;
+    src.nextPage++;
+    src.hasMore = (res.tracks || []).length > 0 && src.tracks.length < res.total;
+    return added;
+  } finally {
+    src.loading = false;
+    if (src === artistPage) renderArtistTracks();
+  }
+}
+
+// Called while an artist queue plays: appends the next page so playback
+// continues past the tracks that were loaded when Play was pressed.
+async function extendArtistQueue() {
+  const src = state.artistQueueSource;
+  if (state.queueMode !== 'artist' || !src || !src.hasMore) return;
+  try {
+    const added = await loadMoreArtistTracks(src);
+    if (added.length && state.queueMode === 'artist' && state.artistQueueSource === src) {
+      state.queue.push(...added.map(artistQueueItem));
+      savePlaybackState(true);
+    }
+  } catch (e) {
+    console.warn('artist queue extend failed', e);
+  }
+}
+
+function playArtistFrom(index) {
+  const src = artistPage;
+  if (!src || src.tracks.length === 0) return;
+  state.queueMode = 'artist';
+  state.artistQueueSource = src;
+  updatePlaybackContextHeader('ТРЕКИ АРТИСТА', artistPageName.textContent || 'Артист');
+  state.queue = src.tracks.map(artistQueueItem);
+  state.queueIndex = index;
+  const t = src.tracks[index];
+  playTrack(t.id, t.title, t.artists, t.coverUri || PLACEHOLDER_COVER, t.explicit, t.isLiberty, t.track?.artists?.[0]?.id || null, t);
+}
+
+function renderArtistTracks() {
+  const src = artistPage;
+  if (!src) return;
+  currentArtistTracks = src.tracks;
+  artistTracksList.innerHTML = '';
+  const visible = src.expanded ? src.tracks : src.tracks.slice(0, ARTIST_TRACKS_COLLAPSED);
+
+  visible.forEach((t, i) => {
+    const div = document.createElement('div');
+    div.className = 'track-item';
+    const isExplicit = t.explicit || t.contentWarning === 'explicit';
+    const badgeHtml = t.isLiberty ? `<span class="liberty-badge"><i class="bi bi-gem"></i></span>` : (isExplicit ? `<span class="explicit-badge">E</span>` : '');
+    div._trackData = t;
+    div.innerHTML = `
+      <img src="${t.coverUri || PLACEHOLDER_COVER}" loading="lazy" alt="cover">
+      <div class="track-info">
+        <div class="track-title"><span class="track-title-text">${escapeHtml(t.title)}</span>${badgeHtml}</div>
+        <div class="track-artist">${escapeHtml(t.artists)}</div>
+      </div>
+      <i class="bi bi-three-dots track-dots" style="color: var(--text-secondary);"></i>
+    `;
+    div.addEventListener('click', (e) => {
+      if (e.target.classList.contains('track-dots') || e.target.closest('.track-dots')) return;
+      playArtistFrom(i);
+    });
+    artistTracksList.appendChild(div);
+  });
+
+  const total = Math.max(src.total || 0, src.tracks.length);
+  let label = '';
+  if (!src.expanded && total > visible.length) {
+    label = `Все треки · ${total}`;
+  } else if (src.expanded && src.hasMore) {
+    label = src.loading ? 'Загрузка...' : `Показать ещё · ${src.tracks.length} из ${total}`;
+  }
+  if (label) {
+    const more = document.createElement('button');
+    more.className = 'artist-tracks-more';
+    more.textContent = label;
+    more.disabled = src.loading;
+    more.style.cssText = 'width: 100%; margin-top: 10px; padding: 12px; border: none; border-radius: 12px; background: rgba(255,255,255,0.08); color: inherit; font-weight: 600; font-size: 14px; cursor: pointer;';
+    more.onclick = () => {
+      if (!src.expanded) {
+        src.expanded = true;
+        renderArtistTracks();
+        if (src.tracks.length <= ARTIST_TRACKS_COLLAPSED && src.hasMore) loadMoreArtistTracks(src).catch(() => {});
+      } else {
+        loadMoreArtistTracks(src).catch(() => showToast('Не удалось загрузить треки', 'bi-wifi-off'));
+      }
+    };
+    artistTracksList.appendChild(more);
+  }
+}
+
+function renderArtistPhotos(photos) {
+  const section = document.getElementById('artist-photos-section');
+  const list = document.getElementById('artist-photos-list');
+  if (!section || !list) return;
+  list.innerHTML = '';
+  if (!photos || photos.length < 2) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = 'block';
+  photos.forEach((url, i) => {
+    const img = document.createElement('img');
+    img.src = url.replace('1000x1000', '400x400');
+    img.loading = 'lazy';
+    img.alt = 'Фото';
+    img.style.cssText = 'flex: 0 0 120px; width: 120px; height: 120px; border-radius: 8px; object-fit: cover; cursor: pointer;';
+    img.onclick = () => openPhotoViewer(photos, i);
+    list.appendChild(img);
+  });
+}
+
+function openPhotoViewer(photos, startIndex) {
+  const viewer = document.getElementById('photo-viewer');
+  const strip = document.getElementById('photo-viewer-strip');
+  const counter = document.getElementById('photo-viewer-counter');
+  if (!viewer || !strip) return;
+  strip.innerHTML = '';
+  photos.forEach(url => {
+    const slide = document.createElement('div');
+    slide.style.cssText = 'flex: 0 0 100%; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; scroll-snap-align: center;';
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = 'Фото';
+    img.style.cssText = 'max-width: 100%; max-height: 100%; object-fit: contain;';
+    slide.appendChild(img);
+    strip.appendChild(slide);
+  });
+  const updateCounter = () => {
+    const idx = Math.round(strip.scrollLeft / Math.max(1, strip.clientWidth));
+    if (counter) counter.textContent = `${Math.min(idx + 1, photos.length)} / ${photos.length}`;
+  };
+  strip.onscroll = updateCounter;
+  viewer.style.display = 'block';
+  strip.scrollLeft = strip.clientWidth * startIndex;
+  updateCounter();
+}
+
+function closePhotoViewer() {
+  const viewer = document.getElementById('photo-viewer');
+  if (viewer) viewer.style.display = 'none';
+}
+
+document.getElementById('photo-viewer-close')?.addEventListener('click', closePhotoViewer);
+
 async function openArtist(id) {
+  state.currentArtistId = String(id);
   navigateToView('view-artist');
   artistPageName.textContent = "Загрузка...";
   artistTracksList.innerHTML = '<div style="text-align:center; padding: 20px;">Загрузка...</div>';
+  renderArtistPhotos([]);
+  const page = { artistId: id, tracks: [], total: 0, nextPage: 0, hasMore: true, loading: false, expanded: false };
+  artistPage = page;
+  currentArtistTracks = [];
 
   try {
     const data = await YandexClient.getArtist(id, state.token);
+    if (artistPage !== page) return;
 
     if (data.error) {
       artistPageName.textContent = "Ошибка";
@@ -2658,9 +4189,7 @@ async function openArtist(id) {
     } else {
       artistHeaderBg.style.background = 'var(--bg-color)';
     }
-
-    currentArtistTracks = data.tracks || [];
-    artistTracksList.innerHTML = '';
+    renderArtistPhotos(data.photos || []);
 
     const artistAlbumsList = document.getElementById('artist-albums-list');
     if (artistAlbumsList) {
@@ -2688,50 +4217,42 @@ async function openArtist(id) {
       }
     }
 
-    currentArtistTracks.forEach((t, i) => {
-      const div = document.createElement('div');
-      div.className = 'track-item';
-      const isExplicit = t.explicit || t.contentWarning === 'explicit';
-      const badgeHtml = t.isLiberty ? `<span class="liberty-badge"><i class="bi bi-gem"></i></span>` : (isExplicit ? `<span class="explicit-badge">E</span>` : '');
-      div._trackData = t;
-      div.innerHTML = `
-        <img src="${t.coverUri || PLACEHOLDER_COVER}" alt="cover">
-        <div class="track-info">
-          <div class="track-title"><span class="track-title-text">${escapeHtml(t.title)}</span>${badgeHtml}</div>
-          <div class="track-artist">${escapeHtml(t.artists)}</div>
-        </div>
-        <i class="bi bi-three-dots track-dots" style="color: var(--text-secondary);"></i>
-      `;
-
-      div.addEventListener('click', (e) => {
-        if (e.target.classList.contains('track-dots') || e.target.closest('.track-dots')) return;
-        state.queueMode = 'artist';
-        updatePlaybackContextHeader('ТРЕКИ АРТИСТА', artistPageName.textContent || 'Артист');
-        state.queue = currentArtistTracks.map(tr => ({ ...(tr.track || {}), id: tr.id, title: tr.title, isLiberty: tr.isLiberty, explicit: tr.explicit, artists: tr.artists, coverUri: tr.coverUri }));
-        state.queueIndex = i;
-        playTrack(t.id, t.title, t.artists, t.coverUri || PLACEHOLDER_COVER, t.explicit, t.isLiberty);
-      });
-
-      artistTracksList.appendChild(div);
-    });
-
+    // brief-info's ten popular tracks show at once; the full list (same
+    // order) replaces them as soon as its first page arrives.
+    page.tracks = (data.tracks || []).slice();
+    page.total = page.tracks.length;
+    renderArtistTracks();
   } catch (err) {
     console.error(err);
-    artistPageName.textContent = "Сетевая ошибка";
+    if (artistPage === page) artistPageName.textContent = "Сетевая ошибка";
+    return;
+  }
+
+  try {
+    const res = await YandexClient.getArtistTracks(id, state.token, 0, ARTIST_TRACKS_PAGE_SIZE);
+    if (artistPage !== page || !res.tracks || res.tracks.length === 0) return;
+    page.tracks = res.tracks;
+    page.total = res.total;
+    page.nextPage = 1;
+    page.hasMore = res.tracks.length < res.total;
+    renderArtistTracks();
+    // A queue started from the ten-track preview of this same page picks up
+    // the rest of the list.
+    if (state.queueMode === 'artist' && state.artistQueueSource === page) {
+      const queued = new Set(state.queue.map(t => String(t.id)));
+      const rest = page.tracks.filter(t => !queued.has(String(t.id)));
+      state.queue.push(...rest.map(artistQueueItem));
+    }
+  } catch (e) {
+    // Keep the ten popular tracks; the list just stays short.
+    console.warn('artist tracks failed', e);
+    page.hasMore = false;
+    if (artistPage === page) renderArtistTracks();
   }
 }
 
 if (btnArtistPlay) {
-  btnArtistPlay.addEventListener('click', () => {
-    if (currentArtistTracks.length > 0) {
-      state.queueMode = 'artist';
-      updatePlaybackContextHeader('ТРЕКИ АРТИСТА', artistPageName.textContent || 'Артист');
-      state.queue = currentArtistTracks.map(tr => ({ ...(tr.track || {}), id: tr.id, title: tr.title, isLiberty: tr.isLiberty, explicit: tr.explicit, artists: tr.artists, coverUri: tr.coverUri }));
-      state.queueIndex = 0;
-      const t = currentArtistTracks[0];
-      playTrack(t.id, t.title, t.artists, t.coverUri || PLACEHOLDER_COVER, t.explicit, t.isLiberty);
-    }
-  });
+  btnArtistPlay.addEventListener('click', () => playArtistFrom(0));
 }
 
 // Open/Close Full Player
@@ -2969,20 +4490,20 @@ if (dom.fullArtist) {
   dom.fullArtist.title = 'Перейти к артисту';
   dom.fullArtist.addEventListener('click', async (e) => {
     e.stopPropagation();
-    const current = state.currentTrack?.track || state.currentTrack || state.queue[state.queueIndex];
-    let artistId = state.currentTrack?.artistId ||
-                   current?.artistId ||
-                   current?.track?.artists?.[0]?.id ||
-                   (Array.isArray(current?.artists) ? current.artists[0]?.id : null);
+    const artists = dom.fullArtist._artists || [];
+    const link = e.target.closest ? e.target.closest('.artist-link') : null;
+    const target = (link && artists[Number(link.dataset.artistIndex)]) || artists[0] || null;
+    let artistId = target?.id || null;
 
     if (!artistId) {
-      const artistName = dom.fullArtist.textContent.trim() || state.currentTrack?.artist;
+      const artistName = target?.name || dom.fullArtist.textContent.trim() || state.currentTrack?.artist;
       if (artistName && artistName !== 'Unknown') {
         try {
           const sData = await YandexClient.search(artistName, state.token);
-          if (sData.artists && sData.artists.length > 0) {
-            artistId = sData.artists[0].id;
-          }
+          const found = sData.artists || [];
+          const exact = found.find(a => String(a.name || '').toLowerCase() === artistName.toLowerCase());
+          artistId = (exact || found[0])?.id || null;
+          if (artistId && target) target.id = artistId;
         } catch (err) {
           console.error("Search artist fallback error:", err);
         }
@@ -2990,8 +4511,9 @@ if (dom.fullArtist) {
     }
 
     if (artistId) {
-      dom.fullPlayer.classList.add('translateY-100');
-      openArtist(artistId);
+      openArtistFromPlayer(artistId);
+    } else {
+      showToast('Не удалось найти исполнителя', 'bi-exclamation-circle');
     }
   });
 }
@@ -3001,6 +4523,11 @@ dom.toggleDynamicBg.addEventListener('change', () => {
   syncDynamicBackground();
 });
 
+// --- Android navigation bar (Back / Home / Recents) ---
+// The window extends under the nav bar, and WebView's env(safe-area-inset-bottom)
+// does not include it, so the bottom tabs ended up under the system buttons.
+// The real inset comes from the native bridge into --android-nav-inset; the bar
+// can also be hidden entirely (immersive mode, swipe up to reveal it).
 const HIDE_SYSTEM_NAV_KEY = 'ym_hide_system_nav';
 const hasNavBridge = !!(window.AndroidBridge && typeof window.AndroidBridge.getNavBarInset === 'function');
 
@@ -3017,6 +4544,8 @@ function applySystemNavInset() {
   applyStatusBarInset();
 }
 
+// Same story at the top: env(safe-area-inset-top) is 0 in the WebView, so the
+// search / back / collapse buttons sat inside the status bar.
 function applyStatusBarInset() {
   if (!window.AndroidBridge || typeof window.AndroidBridge.getStatusBarInset !== 'function') return;
   let inset = 0;
@@ -3031,6 +4560,7 @@ function applySystemNavMode() {
   if (hasNavBridge && typeof window.AndroidBridge.setSystemNavHidden === 'function') {
     try { window.AndroidBridge.setSystemNavHidden(isSystemNavHidden()); } catch (e) {}
   }
+  // Insets settle asynchronously after the bar is shown/hidden.
   applySystemNavInset();
   setTimeout(applySystemNavInset, 300);
   setTimeout(applySystemNavInset, 1200);
@@ -3050,6 +4580,7 @@ function applySystemNavMode() {
   }
   applySystemNavMode();
   window.addEventListener('resize', applySystemNavInset);
+  // Older Android drops immersive mode when the app goes to the background.
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) applySystemNavMode();
   });
@@ -3087,7 +4618,7 @@ dom.fullPlayer.classList.add('translateY-100');
 
 // Setup System Media Controls & Restore Last Session
 setupMediaSession();
-restorePlaybackState();
+queueMicrotask(restorePlaybackState);
 
 // Auto Login
 if (state.token) {
@@ -3598,6 +5129,153 @@ async function downloadWholeLibrary(btn) {
   );
 }
 
+// --- Manual queue: "Играть следующим" / "Добавить в очередь" ---
+
+// Normalizes the several track shapes the UI passes around (list rows with a
+// nested .track, full-player info, raw API tracks) into a queue entry.
+function toQueueEntry(t) {
+  if (!t) return null;
+  const raw = t.track && typeof t.track === 'object' ? t.track : {};
+  const id = String(t.id || raw.id || '');
+  if (!id) return null;
+  let artists = t.artists;
+  if (artists === undefined || artists === null || artists === '') artists = t.artist || raw.artists || '';
+  return {
+    ...raw,
+    id,
+    title: t.title || raw.title || 'Трек',
+    artists,
+    coverUri: t.coverUri || t.cover || raw.coverUri || raw.albums?.[0]?.coverUri || '',
+    explicit: Boolean(t.explicit || raw.explicit || raw.contentWarning === 'explicit'),
+    isLiberty: Boolean(t.isLiberty || raw.isLiberty),
+    artistId: t.artistId || raw.artists?.[0]?.id || (Array.isArray(t.artists) ? t.artists[0]?.id : null) || null,
+    albumId: t.albumId || raw.albumId || raw.albums?.[0]?.id || 0
+  };
+}
+
+// where: 'next' puts the tracks right after the current one; 'end' puts them
+// at the end of the queue. The Wave has no end, so there 'end' means after
+// whatever the user already queued by hand.
+function enqueueTracks(tracks, where) {
+  const entries = (tracks || []).map(toQueueEntry).filter(Boolean)
+    .map(e => ({ ...e, _userQueued: true, _fromUser: true }));
+  if (entries.length === 0) return;
+  const toastText = entries.length === 1
+    ? (where === 'next' ? 'Трек будет следующим' : 'Трек добавлен в очередь')
+    : (where === 'next' ? `${entries.length} ${getTrackCountWord(entries.length)} будут следующими` : `${entries.length} ${getTrackCountWord(entries.length)} добавлено в очередь`);
+
+  // Nothing playing: the request becomes the queue.
+  if (!state.currentTrack || !state.queue || state.queue.length === 0) {
+    state.queueMode = 'queue';
+    state.artistQueueSource = null;
+    updatePlaybackContextHeader('ИГРАЕТ ИЗ ОЧЕРЕДИ', 'Очередь');
+    state.queue = entries;
+    state.queueIndex = 0;
+    playQueueTrack(state.queue[0]);
+    showToast(toastText, 'bi-list-ol');
+    return;
+  }
+
+  let at = state.queueIndex + 1;
+  if (where !== 'next') {
+    if (state.queueMode === 'vibe') {
+      while (at < state.queue.length && state.queue[at]?._userQueued) at++;
+    } else {
+      at = state.queue.length;
+    }
+  }
+  state.queue.splice(at, 0, ...entries);
+  state.nextShuffleIndex = null;
+  dropStalePreload();
+  preloadNextTrack();
+  savePlaybackState(true);
+  showToast(toastText, 'bi-list-ol');
+}
+
+// Bottom sheet for a whole album / playlist ("..." next to its Play button).
+function openCollectionSheet({ title, subtitle, cover, getTracks, extra = [] }) {
+  let sheet = document.getElementById('collection-sheet');
+  if (!sheet) {
+    sheet = document.createElement('div');
+    sheet.id = 'collection-sheet';
+    sheet.style.cssText = 'position: fixed; inset: 0; z-index: 1000; display: none;';
+    sheet.innerHTML = `
+      <div class="cs-bg" style="position: absolute; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(4px);"></div>
+      <div class="cs-content" style="position: absolute; bottom: 0; left: 0; width: 100%; background: var(--surface-color, #1e1e1e); border-top-left-radius: 20px; border-top-right-radius: 20px; padding: 20px 20px max(20px, calc(var(--safe-bottom, 0px) + 12px)); box-sizing: border-box; transform: translateY(100%); transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); max-height: 80vh; overflow-y: auto;">
+        <div style="display: flex; align-items: center; margin-bottom: 15px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 15px;">
+          <img class="cs-cover" src="${PLACEHOLDER_COVER}" style="width: 52px; height: 52px; border-radius: 8px; margin-right: 15px; object-fit: cover;">
+          <div style="overflow: hidden; flex: 1;">
+            <div class="cs-title" style="font-weight: bold; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+            <div class="cs-subtitle" style="color: var(--text-secondary); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+          </div>
+        </div>
+        <div class="cs-actions" style="display: flex; flex-direction: column; gap: 8px;"></div>
+        <button class="cs-cancel" style="width: 100%; background: rgba(255,255,255,0.08); border: none; color: #fff; padding: 14px; border-radius: 12px; margin-top: 15px; font-weight: bold; cursor: pointer; min-height: 48px;">Отмена</button>
+      </div>`;
+    document.body.appendChild(sheet);
+    sheet.querySelector('.cs-bg').addEventListener('click', closeCollectionSheet);
+    sheet.querySelector('.cs-cancel').addEventListener('click', closeCollectionSheet);
+  }
+  sheet.querySelector('.cs-cover').src = cover || PLACEHOLDER_COVER;
+  sheet.querySelector('.cs-title').textContent = title || '';
+  sheet.querySelector('.cs-subtitle').textContent = subtitle || '';
+
+  const actions = sheet.querySelector('.cs-actions');
+  actions.innerHTML = '';
+  const addAction = (icon, text, handler) => {
+    const btn = document.createElement('button');
+    btn.className = 'as-btn';
+    btn.style.cssText = 'background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;';
+    btn.innerHTML = `<i class="bi ${icon}" style="font-size: 18px;"></i> <span></span>`;
+    btn.querySelector('span').textContent = text;
+    btn.onclick = () => { closeCollectionSheet(); handler(); };
+    actions.appendChild(btn);
+  };
+  const queueAll = (where) => {
+    const tracks = getTracks();
+    if (!tracks || tracks.length === 0) {
+      showToast('Треки ещё не загрузились', 'bi-hourglass-split');
+      return;
+    }
+    enqueueTracks(tracks, where);
+  };
+  addAction('bi-skip-end', 'Играть следующим', () => queueAll('next'));
+  addAction('bi-list-ol', 'Добавить в очередь', () => queueAll('end'));
+  extra.forEach(x => addAction(x.icon, x.text, x.handler));
+
+  sheet.style.display = 'block';
+  setTimeout(() => { sheet.querySelector('.cs-content').style.transform = 'translateY(0)'; }, 10);
+}
+
+function closeCollectionSheet() {
+  const sheet = document.getElementById('collection-sheet');
+  if (!sheet) return;
+  sheet.querySelector('.cs-content').style.transform = 'translateY(100%)';
+  setTimeout(() => { sheet.style.display = 'none'; }, 300);
+}
+
+document.getElementById('btn-album-more')?.addEventListener('click', () => {
+  const artistName = albumPageArtist ? albumPageArtist.textContent : '';
+  openCollectionSheet({
+    title: albumPageName.textContent || 'Альбом',
+    subtitle: artistName,
+    cover: albumPageCover.src,
+    getTracks: () => currentAlbumTracks,
+    extra: currentAlbumArtistId
+      ? [{ icon: 'bi-person', text: 'Перейти к артисту', handler: () => openArtist(currentAlbumArtistId) }]
+      : []
+  });
+});
+
+document.getElementById('btn-playlist-more')?.addEventListener('click', () => {
+  openCollectionSheet({
+    title: playlistPageName.textContent || 'Плейлист',
+    subtitle: 'Плейлист',
+    cover: playlistPageCover.src,
+    getTracks: () => currentPlaylistTracks
+  });
+});
+
 // --- Action Sheet (Three Dots) & Playlist Chooser ---
 let activeMenuTrack = null;
 
@@ -3639,7 +5317,7 @@ function openActionSheet(track) {
   if (asReportText) asReportText.textContent = 'Сообщить о цензуре';
 
   const trackId = String(track.track?.id || track.id || '');
-  const artistId = track.track?.artists?.[0]?.id || (Array.isArray(track.artists) ? track.artists[0]?.id : null);
+  const artistId = track.track?.artists?.[0]?.id || (Array.isArray(track.artists) ? track.artists[0]?.id : null) || track.artistId || null;
 
   // Track Vibe (Волна по треку)
   const asBtnTrackVibe = document.getElementById('as-btn-track-vibe');
@@ -3649,6 +5327,52 @@ function openActionSheet(track) {
       closeActionSheet();
       startTrackVibe(track);
     };
+  }
+
+  // Manual queue
+  const asBtnPlayNext = document.getElementById('as-btn-play-next');
+  const asBtnAddQueue = document.getElementById('as-btn-add-queue');
+  const isCurrent = Boolean(trackId && state.currentTrack && String(state.currentTrack.id) === trackId);
+  const showQueueActions = Boolean(trackId) && !isCurrent;
+  if (asBtnPlayNext) {
+    asBtnPlayNext.style.display = showQueueActions ? 'flex' : 'none';
+    asBtnPlayNext.onclick = () => {
+      closeActionSheet();
+      enqueueTracks([track], 'next');
+    };
+  }
+  if (asBtnAddQueue) {
+    asBtnAddQueue.style.display = showQueueActions ? 'flex' : 'none';
+    asBtnAddQueue.onclick = () => {
+      closeActionSheet();
+      enqueueTracks([track], 'end');
+    };
+  }
+
+  // Go to album
+  const asBtnAlbum = document.getElementById('as-btn-album');
+  if (asBtnAlbum) {
+    // Track objects nest: list rows wrap the API track in .track, Wave entries
+    // do the same, and the full player wraps the queue entry once more.
+    let album = null;
+    let albumId = null;
+    for (let t = track, depth = 0; t && typeof t === 'object' && depth < 4; t = t.track, depth++) {
+      if (!album && t.albums?.[0]) album = t.albums[0];
+      if (!albumId && t.albumId) albumId = t.albumId;
+    }
+    albumId = album?.id || albumId || null;
+    const albumView = document.getElementById('view-album');
+    const alreadyThere = albumView && albumView.classList.contains('active') && String(currentAlbumId) === String(albumId);
+    if (albumId && !alreadyThere) {
+      asBtnAlbum.style.display = 'flex';
+      asBtnAlbum.onclick = () => {
+        closeActionSheet();
+        const albumCover = album?.coverUri ? 'https://' + album.coverUri.replace('%%', '400x400') : '';
+        openAlbumFromAnywhere(albumId, album?.title || '', albumCover);
+      };
+    } else {
+      asBtnAlbum.style.display = 'none';
+    }
   }
 
   // Downloads. Both buttons share one handler; only the destination differs.
@@ -3686,8 +5410,7 @@ function openActionSheet(track) {
       asBtnArtist.style.display = 'flex';
       asBtnArtist.onclick = () => {
         closeActionSheet();
-        openArtist(artistId);
-        dom.fullPlayer.classList.add('translateY-100');
+        openArtistFromPlayer(artistId);
       };
     } else {
       asBtnArtist.style.display = 'none';
@@ -3941,6 +5664,36 @@ document.addEventListener('click', (e) => {
   }
 });
 
+// Clicking the artist name inside a track card opens the artist page.
+// Capture phase so the track card's own "play" handler does not also fire.
+document.addEventListener('click', (e) => {
+  const artistEl = e.target.closest && e.target.closest('.track-artist');
+  if (!artistEl) return;
+  const trackItem = artistEl.closest('.track-item');
+  if (!trackItem || !trackItem._trackData) return;
+
+  const track = trackItem._trackData;
+  const raw = track.track || track;
+  const artistId = track.artistId
+    || (raw && raw.artistId)
+    || (raw && Array.isArray(raw.artists) && raw.artists[0] && raw.artists[0].id)
+    || (Array.isArray(track.artists) && track.artists[0] && track.artists[0].id)
+    || null;
+  if (!artistId) return;
+
+  // Already looking at this artist: do not push the same page onto
+  // viewHistory again (Back would otherwise need extra taps).
+  const artistView = document.getElementById('view-artist');
+  if (artistView && artistView.classList.contains('active')
+      && String(state.currentArtistId) === String(artistId)) {
+    return;
+  }
+
+  e.preventDefault();
+  e.stopPropagation();
+  openArtistFromPlayer(artistId);
+}, true);
+
 // ==========================================
 // Wave Screen Stats & Moods + Cloud Account Sync
 // ==========================================
@@ -3958,7 +5711,11 @@ let syncRetries = 0;
 // Set when the account-side stats sync is known to be failing, so the UI can
 // stop pretending the counters are safe in the cloud.
 let statsSyncFailed = false;
-let serverStatsOk = null;
+// The counters have two cloud copies: the YM Liberty server (primary) and the
+// title of the hidden Wave-history playlist on the Yandex account (fallback).
+// *.vercel.app is unreachable from many Russian networks while Yandex itself
+// always is, so the warning is only raised when BOTH copies fail.
+let serverStatsOk = null;   // null = not tried yet
 let accountStatsOk = null;
 let lastAccountStatsWrite = 0;
 let syncPlaylistTitle = null;
@@ -4111,7 +5868,7 @@ function updateWaveStatsDisplay() {
   // Top 3 original cards
   if (elTracks) elTracks.textContent = stats.todayTracks || 0;
   if (elTime) elTime.textContent = formatDurationStats(stats.todaySeconds || 0);
-  if (elMood) elMood.textContent = stats.mood || 'Всё подряд';
+  if (elMood) elMood.textContent = typeof vibeSettingsShortLabel === 'function' ? vibeSettingsShortLabel() : (stats.mood || 'Всё подряд');
 
   // Separate total cards below
   if (elTotalTracks) elTotalTracks.textContent = stats.totalTracks || 0;
@@ -4191,6 +5948,8 @@ async function syncStatsFromServer() {
   }
 }
 
+// Fold a cloud copy into the local counters (max wins, so no copy can roll the
+// numbers back).
 function mergeRemoteStats(remote) {
   if (!remote) return;
   const local = getWaveStats();
@@ -4212,6 +5971,7 @@ function refreshStatsSyncFlag() {
   updateWaveStatsDisplay();
 }
 
+// Title format: _ym_stats:wave-history|totalTracks:totalSeconds:date:todayTracks:todaySeconds
 function encodeAccountStatsTitle(stats) {
   return STATS_PLAYLIST_PREFIX + 'wave-history|' + [
     Math.floor(stats.totalTracks || 0),
@@ -4277,12 +6037,15 @@ async function pushStatsToServer(uidHint) {
   } catch (e) {
     ylogError('SYNC', 'write stats to server failed: ' + (e && e.message ? e.message : e));
     serverStatsOk = false;
+    // Server unreachable: keep the counters safe in the Yandex account instead.
     await pushStatsToAccount();
     refreshStatsSyncFlag();
     return false;
   }
 }
 
+// Resolve (creating it if needed) the hidden account playlist that stores the
+// Wave history. Its title also carries the fallback copy of the counters.
 async function syncWaveHistoryPlaylist() {
   if (!state.token || !YandexClient.getUserPlaylistsRaw) return;
   try {
@@ -4296,6 +6059,7 @@ async function syncWaveHistoryPlaylist() {
         mergeRemoteStats(accountCopy);
         accountStatsOk = true;
       }
+      // Without the server, the account copy is the only cloud backup.
       if (serverStatsOk === false) await pushStatsToAccount(true);
       else refreshStatsSyncFlag();
 
@@ -4308,8 +6072,14 @@ async function syncWaveHistoryPlaylist() {
           // so reverse it to get the chronological order the dedup engine expects.
           const ordered = plData.tracks.slice().reverse();
           ordered.forEach(tr => {
-            if (tr && tr.id) state.vibeHistory.add(String(tr.id));
-            if (tr && tr.id) syncedTrackIds.add(String(tr.id));
+            if (!tr || !tr.id) return;
+            const id = String(tr.id);
+            // Re-insert at the tail: a plain Set.add() would keep a locally
+            // known id at its old position and corrupt the "least recently
+            // played" ordering the fallback relies on.
+            state.vibeHistory.delete(id);
+            state.vibeHistory.add(id);
+            syncedTrackIds.add(id);
           });
           // Trim to the dedup window, keeping the most recent entries.
           while (state.vibeHistory.size > VIBE_DEDUP_LIMIT) {
@@ -4433,141 +6203,6 @@ window.addEventListener('pagehide', () => {
   flushWaveStats();
   scheduleAccountStatsSync(true);
 });
-
-function syncVibeMoodUI(moodName) {
-  const targetMood = moodName || (typeof getWaveStats === 'function' ? getWaveStats().mood : null) || 'Всё подряд';
-  const chips = document.querySelectorAll('.vibe-chip');
-  let matched = false;
-  chips.forEach(chip => {
-    const text = chip.textContent.trim();
-    if (text === targetMood) {
-      chip.classList.add('active');
-      matched = true;
-      try {
-        chip.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-      } catch (e) {}
-    } else {
-      chip.classList.remove('active');
-    }
-  });
-
-  if (!matched && chips.length > 0) {
-    chips[0].classList.add('active');
-  }
-
-  const elMood = document.getElementById('vibe-stat-mood');
-  if (elMood) elMood.textContent = targetMood;
-
-  const subEl = document.querySelector('.vibe-subtitle');
-  if (subEl) {
-    if (targetMood && targetMood !== 'Всё подряд') {
-      subEl.textContent = `Настроение: ${targetMood}`;
-    } else if (state.currentStation && state.currentStation.startsWith('track:')) {
-      subEl.textContent = `Волна по треку: ${state.currentTrack?.title || ''}`;
-    } else {
-      subEl.textContent = 'Музыка, которая вам понравится';
-    }
-  }
-}
-
-const VIBE_MOOD_SETTINGS_MAP = {
-  'all': { moodEnergy: 'all', diversity: 'default' },
-  'energy': { moodEnergy: 'active', diversity: 'default' },
-  'calm': { moodEnergy: 'calm', diversity: 'default' },
-  'happy': { moodEnergy: 'fun', diversity: 'default' },
-  'discover': { moodEnergy: 'all', diversity: 'discover' }
-};
-
-function initVibeMoodChips() {
-  const stats = getWaveStats();
-  const savedMood = localStorage.getItem('ym_active_vibe_mood') || stats.mood || 'Всё подряд';
-  syncVibeMoodUI(savedMood);
-
-  const chips = document.querySelectorAll('.vibe-chip');
-  chips.forEach(chip => {
-    chip.addEventListener('click', async () => {
-      const moodName = chip.textContent.trim();
-      const moodKey = chip.getAttribute('data-mood') || 'all';
-      const curStats = getWaveStats();
-      curStats.mood = moodName;
-      saveWaveStats(curStats);
-      localStorage.setItem('ym_active_vibe_mood', moodName);
-      syncVibeMoodUI(moodName);
-      updateWaveStatsDisplay();
-
-      const settings = VIBE_MOOD_SETTINGS_MAP[moodKey] || { moodEnergy: 'all', diversity: 'default' };
-
-      // Отправляем настройки в Яндекс Ротор
-      if (state.token && YandexClient.setVibeSettings) {
-        try {
-          const res = await YandexClient.setVibeSettings(settings.moodEnergy, settings.diversity, state.token);
-          if (res && res.success === false) {
-            showToast(`Ротор не принял настроение «${moodName}»`, 'bi-exclamation-circle');
-          } else {
-            showToast(`Настроение: ${moodName}`, 'bi-check2-circle');
-          }
-        } catch (e) {
-          console.warn('Failed to update vibe settings:', e);
-          showToast('Не удалось применить настроение', 'bi-wifi-off');
-        }
-      } else {
-        // Without a token the mood is only stored locally — say so instead of
-        // silently showing a selected chip that Rotor knows nothing about.
-        showToast(`Настроение: ${moodName} (применится после входа)`, 'bi-exclamation-circle');
-      }
-
-      if (state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave')) {
-        updatePlaybackContextHeader('ИГРАЕТ ИЗ ВОЛНЫ', moodName === 'Всё подряд' ? 'Моя Волна' : `Моя Волна • ${moodName}`);
-
-        // Start a track from the new mood right away. The old code kept the
-        // currently playing (old-mood) track at the head of the rebuilt queue
-        // and only preloaded, so the new mood was first heard after the rest of
-        // the queue drained — "takes effect after several songs".
-        //
-        // A background refill may be in flight with the OLD settings. Instead
-        // of bailing out, mark its result stale: fetchMoreVibeTracks appends to
-        // state.queue, which would push old-mood tracks back in behind the new
-        // ones.
-        const moodRequestId = ++state.moodRequestSeq;
-        state.isFetchingVibe = false;
-        try {
-          const data = await YandexClient.getVibe(state.token, null, 'user:onyourwave');
-          if (moodRequestId !== state.moodRequestSeq) return; // a newer mood won
-          if (data && data.tracks && data.tracks.length > 0) {
-            let nextTracks = dedupeVibeBatch(data.tracks, null, 100);
-            rememberVibeBatch(nextTracks, data.batchId);
-            if (nextTracks.length === 0) return;
-            state.queue = nextTracks;
-            state.queueIndex = 0;
-            const firstTrack = state.queue[0];
-            sendFeedback('radioStarted', firstTrack.id, 0);
-            playQueueTrack(firstTrack);
-          }
-        } catch (err) {
-          console.warn('Failed to reload vibe queue for new mood:', err);
-        }
-      }
-    });
-  });
-}
-
-// The selected mood lives on the Rotor account server-side, but if it is ever
-// reset there (or the user signs into another account) the chip would claim one
-// mood while Rotor played another. Re-apply it once per session.
-async function reapplySavedVibeMood() {
-  if (!state.token || !YandexClient || !YandexClient.setVibeSettings) return;
-  const savedMood = localStorage.getItem('ym_active_vibe_mood') || getWaveStats().mood;
-  if (!savedMood) return;
-  const chip = Array.from(document.querySelectorAll('.vibe-chip'))
-    .find(c => c.textContent.trim() === savedMood);
-  const moodKey = (chip && chip.getAttribute('data-mood')) || 'all';
-  const settings = VIBE_MOOD_SETTINGS_MAP[moodKey] || { moodEnergy: 'all', diversity: 'default' };
-  try {
-    await YandexClient.setVibeSettings(settings.moodEnergy, settings.diversity, state.token);
-  } catch (e) {
-    console.warn('Could not re-apply saved vibe mood:', e);
-  }
-}
 
 // ==========================================
 // Web Audio API Equalizer & Audio Quality
@@ -5680,6 +7315,8 @@ function initSwipeGestures() {
     let vIsSwiping = false;
     let vBlocked = false;
 
+    // A swipe that starts inside a horizontal scroller (album carousel etc.)
+    // belongs to that scroller, not to the swipe-back gesture.
     const insideHorizontalScroller = (target) => {
       for (let el = target instanceof Element ? target : null; el && el !== viewEl; el = el.parentElement) {
         if (el.matches('input[type="range"], [data-horizontal-scroll], [data-no-tab-swipe]')) return true;
