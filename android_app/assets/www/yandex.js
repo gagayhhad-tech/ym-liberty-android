@@ -326,12 +326,14 @@ const YandexClient = {
 
     const options = data.result || [];
     if (!options.length) throw new Error('No download info available');
+    const nonPreviewOptions = options.filter(o => !o.preview);
+    const fullOptions = nonPreviewOptions.length ? nonPreviewOptions : options;
     const targetBitrate = requestedQuality || parseInt(localStorage.getItem('ym_audio_quality') || '320', 10);
 
     // Yandex ships mp3 and flac variants. Pick the best option for the requested
     // quality without ever ending up with a codec/URL mismatch: the endpoint is
     // /get-mp3 for lossy and /get-flac for lossless, so the codec decides the URL.
-    const byCodec = (codec) => options.filter(o => o.codec === codec);
+    const byCodec = (codec) => fullOptions.filter(o => o.codec === codec);
     const mp3Options = byCodec('mp3');
     const flacOptions = byCodec('flac');
     const wantsLossless = targetBitrate >= 1000; // UI exposes 320/192/128 plus FLAC
@@ -344,7 +346,7 @@ const YandexClient = {
     } else if (flacOptions.length > 0) {
       pool = flacOptions;
     } else {
-      pool = options;
+      pool = fullOptions;
     }
 
     const effectiveTarget = wantsLossless && pool === flacOptions ? 9999 : targetBitrate;
@@ -516,7 +518,15 @@ const YandexClient = {
   },
 
   _mapRotorSequence(seq, libertyTracks) {
-    return (seq || []).filter(t => t.track && t.track.title !== 'Музыкальное Upgrade').map(t => {
+    return (seq || []).filter(t => {
+      if (!t || !t.track || t.type === 'ad' || t.type === 'promo') return false;
+      const tr = t.track;
+      const title = String(tr.title || '');
+      if (title === 'Музыкальное Upgrade') return false;
+      if (tr.type === 'ad' || tr.type === 'promo') return false;
+      if ((!tr.artists || !tr.artists.length) && /итоги года|распаковк|upgrade/i.test(title)) return false;
+      return true;
+    }).map(t => {
       const tr = t.track;
       const cover = tr.coverUri
         ? 'https://' + tr.coverUri.replace('%%', '400x400')

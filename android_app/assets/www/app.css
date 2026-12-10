@@ -4832,6 +4832,27 @@ button:active { transform: scale(.965); }
 /* Avoid stray focus rings after media/steering-wheel hardware keys */
 button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible) { outline: none; }
 
+/* Wave card refresh ("shake wave") button */
+.wave-card-actions {
+  position: absolute; z-index: 2; top: 15px; right: 15px;
+  display: inline-flex; align-items: center; gap: 8px;
+}
+.wave-card-actions .wave-card-play {
+  position: static; top: auto; right: auto;
+}
+.wave-card-refresh {
+  display: grid; place-items: center;
+  width: 38px; height: 38px; padding: 0;
+  border: 1px solid rgba(255,255,255,.22); border-radius: 50%;
+  background: rgba(12,13,14,.32); color: #f4f4f2;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  cursor: pointer; transition: transform .18s ease, background .18s ease;
+}
+.wave-card-refresh:active { transform: scale(.93); background: rgba(255,255,255,.16); }
+.wave-card-refresh .ui-glyph { width: 18px; height: 18px; }
+.wave-card-refresh.is-spinning .ui-glyph { animation: wave-refresh-spin .55s linear infinite; }
+@keyframes wave-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
 /* Wave Settings tune trigger & bottom sheet */
 .home-mood-tune-btn {
   display: inline-flex; align-items: center; gap: 6px;

@@ -1050,6 +1050,7 @@ if (isNaN(crossfadeSec) || crossfadeSec < 1 || crossfadeSec > 12) crossfadeSec =
 let isCrossfading = false;
 let crossfadeInterval = null;
 let crossfadeTimer = null;
+let activeCrossfade = null;
 
 function resetCrossfadeState() {
   if (crossfadeInterval) {
@@ -1061,6 +1062,7 @@ function resetCrossfadeState() {
     crossfadeTimer = null;
   }
   isCrossfading = false;
+  activeCrossfade = null;
   try {
     playerA.volume = 1;
     playerB.volume = 1;
@@ -1069,6 +1071,8 @@ function resetCrossfadeState() {
 
 function checkAndTriggerCrossfade() {
   if (!crossfadeEnabled || isCrossfading || !state.isPlaying) return;
+  // Android WebView throttles JS timers in background; let native 'ended' advance tracks cleanly.
+  if (document.hidden) return;
   if (!activePlayer || !activePlayer.duration || isNaN(activePlayer.duration)) return;
   if (activePlayer.duration < (crossfadeSec * 1.8)) return;
 
@@ -1087,6 +1091,7 @@ async function startCrossfade(durationSec) {
   const outgoingPlayer = activePlayer;
   const incomingPlayer = preloadPlayer;
   const nextTrackInfo = preloadedTrack;
+  activeCrossfade = { outgoingPlayer, incomingPlayer, nextTrackInfo };
 
   try {
     incomingPlayer.volume = 0;
@@ -1159,6 +1164,7 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
   preloadPlayer = temp;
 
   isCrossfading = false;
+  activeCrossfade = null;
   preloadedTrack = null;
   preloadPromise = null;
 
@@ -1723,7 +1729,17 @@ function syncNativeMedia(title, artist, isPlaying, positionMs, durationMs, cover
       if (cover.includes('%%')) cover = cover.replace('%%', '400x400');
       if (!cover.startsWith('http') && cover && cover !== PLACEHOLDER_COVER) cover = `https://${cover}`;
 
-      window.AndroidBridge.updateMedia(curTitle, curArtist, playing, posMs, durMs, cover);
+      const curTrackId = state.currentTrack?.id ? String(state.currentTrack.id) : '';
+      let likeAction = '';
+      if (curTrackId && state.token) {
+        const liked = state.likedTrackIds ? state.likedTrackIds.has(curTrackId) : false;
+        likeAction = `${liked ? 'unlike' : 'like'}:${curTrackId}`;
+      }
+      if (typeof window.AndroidBridge.updateMediaWithLike === 'function') {
+        window.AndroidBridge.updateMediaWithLike(curTitle, curArtist, playing, posMs, durMs, cover, likeAction);
+      } else {
+        window.AndroidBridge.updateMedia(curTitle, curArtist, playing, posMs, durMs, cover);
+      }
     } catch (e) {
       console.warn("AndroidBridge updateMedia error:", e);
     }
@@ -1732,6 +1748,13 @@ function syncNativeMedia(title, artist, isPlaying, positionMs, durationMs, cover
 
 window.handleMediaAction = function(action) {
   console.log("Native media action:", action);
+  if (typeof action === 'string' && (action.startsWith('like:') || action.startsWith('unlike:'))) {
+    const id = action.slice(action.indexOf(':') + 1);
+    if (state.currentTrack && String(state.currentTrack.id) === id && dom.btnLike) {
+      dom.btnLike.click();
+    }
+    return;
+  }
   if (action === 'play_pause') {
     clearNoisyAutoResume();
     handlePlayToggle();
@@ -2322,6 +2345,7 @@ if (dom.btnLike) {
       });
       renderTracks();
     }
+    syncNativeMedia();
     
     try {
       const res = await YandexClient.like(trackId, action, state.token);
@@ -2437,7 +2461,12 @@ function bindAudioPlayerEvents(player) {
   });
   player.addEventListener('ended', (e) => {
     if (e.target !== activePlayer) return;
-    if (isCrossfading) return; // Crossfade transition is in progress
+    if (isCrossfading) {
+      if (activeCrossfade && activeCrossfade.outgoingPlayer === e.target) {
+        finishCrossfade(activeCrossfade.outgoingPlayer, activeCrossfade.incomingPlayer, activeCrossfade.nextTrackInfo);
+      }
+      return;
+    }
     const dur = activePlayer.duration || activePlayer.currentTime;
     if (dur && lastAudioSampleTime !== null && dur > lastAudioSampleTime) {
       const rem = dur - lastAudioSampleTime;
@@ -6888,7 +6917,12 @@ function refreshVisiblePlaylists(force=false){
 }
 window.addEventListener('playlists-changed',()=>refreshVisiblePlaylists(true));
 window.addEventListener('online',()=>refreshVisiblePlaylists(true));
-document.addEventListener('visibilitychange',()=>refreshVisiblePlaylists());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && isCrossfading && activeCrossfade) {
+    finishCrossfade(activeCrossfade.outgoingPlayer, activeCrossfade.incomingPlayer, activeCrossfade.nextTrackInfo);
+  }
+  refreshVisiblePlaylists();
+});
 setInterval(()=>refreshVisiblePlaylists(),30000);
 
 document.querySelector('.nav-btn[data-target="view-library"]')?.addEventListener('click',()=>queueMicrotask(()=>refreshVisiblePlaylists()));
@@ -7046,6 +7080,37 @@ document.querySelector('.nav-btn[data-target="view-library"]')?.addEventListener
       showToast(activeCount ? 'Настройки Волны применены' : 'Настройки Волны сброшены', 'bi-check2-circle');
       if (state.queueMode === 'vibe' && typeof startVibe === 'function') {
         try { await startVibe(); } catch (_) {}
+      }
+    });
+  }
+
+  // 4. Wave Shake / Refresh button (#19)
+  const btnVibeRefresh = document.getElementById('btn-vibe-refresh');
+  if (btnVibeRefresh) {
+    btnVibeRefresh.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!state.token) {
+        showToast('Войдите в аккаунт для обновления Волны', 'bi-person-lock');
+        return;
+      }
+      btnVibeRefresh.classList.add('is-spinning');
+      btnVibeRefresh.disabled = true;
+      try {
+        if (typeof YandexClient !== 'undefined' && YandexClient.resetWaveSession) {
+          YandexClient.resetWaveSession();
+        }
+        state.currentStation = 'user:onyourwave';
+        if (typeof startVibe === 'function') {
+          await startVibe();
+        }
+        showToast('Волна обновлена', 'bi-arrow-clockwise');
+      } catch (err) {
+        showToast('Не удалось обновить Волну', 'bi-wifi-off');
+      } finally {
+        setTimeout(() => {
+          btnVibeRefresh.classList.remove('is-spinning');
+          btnVibeRefresh.disabled = false;
+        }, 450);
       }
     });
   }

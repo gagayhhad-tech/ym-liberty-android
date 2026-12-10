@@ -1,4 +1,4 @@
-const CACHE_NAME = "ym-liberty-v12";
+const CACHE_NAME = "ym-liberty-v13";
 const ASSETS_TO_CACHE = [
   "./",
   "index.html",

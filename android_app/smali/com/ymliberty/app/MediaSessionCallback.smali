@@ -12,6 +12,19 @@
 .end method
 
 # virtual methods
+.method public onCustomAction(Ljava/lang/String;Landroid/os/Bundle;)V
+    .locals 1
+
+    sget-object v0, Lcom/ymliberty/app/MediaPlaybackService;->sInstance:Lcom/ymliberty/app/MediaPlaybackService;
+
+    if-eqz v0, :cond_exit
+
+    invoke-virtual {v0, p1}, Lcom/ymliberty/app/MediaPlaybackService;->dispatchLikeAction(Ljava/lang/String;)Z
+
+    :cond_exit
+    return-void
+.end method
+
 .method public onPause()V
     .registers 2
 
