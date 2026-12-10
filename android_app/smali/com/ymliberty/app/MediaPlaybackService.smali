@@ -909,18 +909,31 @@
     return-object v0
 .end method
 
-.method public applyCoverBitmap(Landroid/graphics/Bitmap;)V
-    .registers 2
+.method public applyCoverBitmap(Ljava/lang/String;Landroid/graphics/Bitmap;)V
+    .registers 5
 
-    iput-object p1, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
+    iget-object v0, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverUrl:Ljava/lang/String;
+
+    if-eqz v0, :cond_stale
+
+    if-eqz p1, :cond_stale
+
+    invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_stale
+
+    iput-object p2, p0, Lcom/ymliberty/app/MediaPlaybackService;->mCoverBitmap:Landroid/graphics/Bitmap;
 
     invoke-direct {p0}, Lcom/ymliberty/app/MediaPlaybackService;->updateNotification()V
 
+    :cond_stale
     return-void
 .end method
 
-.method public onCoverLoaded(Landroid/graphics/Bitmap;)V
-    .registers 5
+.method public onCoverLoaded(Ljava/lang/String;Landroid/graphics/Bitmap;)V
+    .registers 6
 
     new-instance v0, Landroid/os/Handler;
 
@@ -932,7 +945,7 @@
 
     new-instance v1, Lcom/ymliberty/app/CoverUpdateRunnable;
 
-    invoke-direct {v1, p0, p1}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Landroid/graphics/Bitmap;)V
+    invoke-direct {v1, p0, p1, p2}, Lcom/ymliberty/app/CoverUpdateRunnable;-><init>(Lcom/ymliberty/app/MediaPlaybackService;Ljava/lang/String;Landroid/graphics/Bitmap;)V
 
     invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
 

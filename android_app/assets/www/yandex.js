@@ -188,6 +188,60 @@ function yandexDiag(message, error = false) {
   (error ? console.warn : console.log)('[Yandex]', message);
 }
 
+// Android API calls use a native worker: file-origin WebView requests carry
+// Origin:null, which the API can reject. Tokens stay in request headers and
+// are never placed in URLs or diagnostic logs.
+const browserFetch = fetch.bind(globalThis);
+const yandexNativeRequests = new Map();
+let yandexNativeSequence = 0;
+window.onYandexResponse = function(id, status, body, error) {
+  const pending = yandexNativeRequests.get(id);
+  if (!pending) return;
+  yandexNativeRequests.delete(id);
+  pending.cleanup();
+  if (error || !status) pending.reject(new Error(error || 'Запрос к Яндексу не выполнен'));
+  else pending.resolve(new Response([204,205,304].includes(status) ? null : body, {status, headers:{'Content-Type':'application/json'}}));
+};
+function yandexFetch(url, options = {}) {
+  const bridge = window.AndroidBridge;
+  if (!String(url).startsWith('https://api.music.yandex.net/') || typeof bridge?.requestYandex !== 'function') {
+    return browserFetch(url, options);
+  }
+  return new Promise((resolve, reject) => {
+    const id = `ym-${Date.now()}-${++yandexNativeSequence}`;
+    const signal = options.signal;
+    let timer;
+    const abort = () => {
+      if (!yandexNativeRequests.has(id)) return;
+      yandexNativeRequests.delete(id);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      reject(new DOMException('Request cancelled', 'AbortError'));
+    };
+    yandexNativeRequests.set(id, {resolve,reject,cleanup:()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);}});
+    signal?.addEventListener('abort',abort,{once:true});
+    timer = setTimeout(abort, 25000);
+    if (signal?.aborted) { abort(); return; }
+    try {
+      const headers = Object.fromEntries(new Headers(options.headers || {}).entries());
+      const accepted = bridge.requestYandex(id, JSON.stringify({url:String(url),method:options.method || 'GET',headers,body:options.body == null ? '' : String(options.body)}));
+      if (!accepted) throw new Error('Не удалось отправить запрос к Яндексу');
+    } catch (error) {
+      const pending = yandexNativeRequests.get(id);
+      yandexNativeRequests.delete(id);
+      pending?.cleanup();
+      reject(error);
+    }
+  });
+}
+
+const yandexStreamRedirects=new Map();let yandexStreamRedirectSequence=0;
+window.onFckStreamResolved=(id,result)=>{const pending=yandexStreamRedirects.get(id);if(!pending)return;yandexStreamRedirects.delete(id);clearTimeout(pending.timer);result.error?pending.reject(Error(result.error)):pending.resolve(result.url);};
+function resolveYandexAudio(url){
+  if(typeof FckNative==='undefined'||typeof FckNative.resolveStream!=='function'||new URL(url).hostname!=='api.music.yandex.net')return Promise.resolve(url);
+  return new Promise((resolve,reject)=>{const id='audio-'+Date.now()+'-'+(++yandexStreamRedirectSequence),timer=setTimeout(()=>{yandexStreamRedirects.delete(id);reject(Error('Аудиосервер не ответил'));},15000);yandexStreamRedirects.set(id,{resolve,reject,timer});FckNative.resolveStream(id,url);});
+}
+
 const YandexClient = {
   CLIENT_ID: '23cabbbdc6cd418abb4b39c32c41195d',
   CLIENT_SECRET: '53bc75238f0c4d08a118e51fe9203300',
@@ -196,24 +250,8 @@ const YandexClient = {
   cachedUid: null,
 
   async getLibertyList() {
-    const now = Date.now();
-    if (this.libertyCache && now - this.libertyCacheTime < 60000) {
-      return this.libertyCache;
-    }
-    const urls = [
-      'https://cdn.jsdelivr.net/gh/gagayhhad-tech/ym-liberty-db@main/list.json',
-      'https://raw.githubusercontent.com/gagayhhad-tech/ym-liberty-db/refs/heads/main/list.json'
-    ];
-    for (const url of urls) {
-      try {
-        const res = await fetch(url);
-        const data = await res.json();
-        this.libertyCache = data.tracks ? data.tracks : data;
-        this.libertyCacheTime = now;
-        return this.libertyCache;
-      } catch (e) {}
-    }
-    return this.libertyCache || {};
+    await FckCatalog.ready();
+    return Object.fromEntries(Object.entries(FckCatalog.audio).map(([id, entry]) => [id, entry.url]));
   },
 
   getHeaders(token) {
@@ -230,7 +268,7 @@ const YandexClient = {
       const libData = await this.getLibrary(token);
       return libData.user || {};
     }
-    const res = await fetch('https://api.music.yandex.net/account/status', {
+    const res = await yandexFetch('https://api.music.yandex.net/account/status', {
       headers: this.getHeaders(token)
     });
     const data = await res.json();
@@ -257,7 +295,7 @@ const YandexClient = {
     const requestedQuality = qualityOverride ? parseInt(qualityOverride, 10) : null;
     yandexDiag(`stream start track=${idStr} local=${isLocal}`);
     if (isLocal) {
-      const res = await fetch(`/api/stream?trackId=${encodeURIComponent(idStr)}&token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/stream?trackId=${encodeURIComponent(idStr)}&token=${encodeURIComponent(token || '')}`);
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || 'Stream error');
       if (data.streamUrl && !data.streamUrl.startsWith('/api/proxy-audio')) {
@@ -279,7 +317,7 @@ const YandexClient = {
     }
 
     // 2. Official Track Download Info
-    const res = await fetch(`https://api.music.yandex.net/tracks/${idStr}/download-info`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/tracks/${idStr}/download-info`, {
       headers: this.getHeaders(token)
     });
     const data = await res.json();
@@ -319,7 +357,7 @@ const YandexClient = {
     const selected = pool[0] || options[0];
     yandexDiag(`stream option track=${idStr} codec=${selected.codec || 'unknown'} bitrate=${selected.bitrateInKbps || 'unknown'}`);
 
-    const xmlRes = await fetch(selected.downloadInfoUrl, {
+    const xmlRes = await yandexFetch(selected.downloadInfoUrl, {
       headers: this.getHeaders(token)
     });
     const xmlText = await xmlRes.text();
@@ -347,7 +385,7 @@ const YandexClient = {
 
     return {
       trackId: idStr,
-      streamUrl: directStreamUrl,
+      streamUrl: await resolveYandexAudio(directStreamUrl),
       isLiberty: false
     };
   },
@@ -355,7 +393,7 @@ const YandexClient = {
   async getDownloadInfo(trackId, token, quality = 'lossless') {
     const idStr = String(trackId);
     const ts = Math.floor(Date.now() / 1000);
-    const codecs = 'flac,aac,he-aac,mp3,flac-mp4,aac-mp4,he-aac-mp4';
+    const codecs = quality === 'lossless' ? 'flac,flac-mp4' : 'mp3';
     const codecSign = codecs.replaceAll(',', '');
     const transports = 'encraw';
     const sign = hmacSha256Base64(
@@ -369,7 +407,7 @@ const YandexClient = {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
-        res = await fetch(url, {
+        res = await yandexFetch(url, {
           signal: controller.signal,
           headers: {
             ...this.getHeaders(token),
@@ -397,6 +435,8 @@ const YandexClient = {
     }
     const info = data.downloadInfo;
     if (!info.url || !info.key) throw new Error('File info has no URL or key');
+    if (quality === 'lossless' && !['flac','flac-mp4'].includes(info.codec)) throw new Error('FLAC для этого трека недоступен');
+    if (quality !== 'lossless' && info.codec !== 'mp3') throw new Error('MP3 для этого трека недоступен');
     return {
       url: info.url,
       keyBase64: hexToBase64(info.key),
@@ -407,7 +447,7 @@ const YandexClient = {
 
   async getLibrary(token) {
     if (isLocal) {
-      const res = await fetch(`/api/library?token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/library?token=${encodeURIComponent(token || '')}`);
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || 'Library error');
       return data;
@@ -416,10 +456,11 @@ const YandexClient = {
     const status = await this.getAccountStatus(token);
     const uid = status.uid;
     const [likesRes, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/users/${uid}/likes/tracks`, { headers: this.getHeaders(token) }),
+      yandexFetch(`https://api.music.yandex.net/users/${uid}/likes/tracks`, { headers: this.getHeaders(token) }),
       this.getLibertyList()
     ]);
     const likesData = await likesRes.json();
+    if (!likesRes.ok || likesData.error) throw new Error("Library request failed");
     const trackShorts = likesData.result?.library?.tracks || [];
     if (!trackShorts.length) return { tracks: [], user: status, totalLiked: 0 };
 
@@ -429,7 +470,7 @@ const YandexClient = {
 
     for (let i = 0; i < trackIds.length; i += chunkSize) {
       const chunk = trackIds.slice(i, i + chunkSize);
-      const tracksRes = await fetch('https://api.music.yandex.net/tracks', {
+      const tracksRes = await yandexFetch('https://api.music.yandex.net/tracks', {
         method: 'POST',
         headers: {
           ...this.getHeaders(token),
@@ -466,22 +507,16 @@ const YandexClient = {
     };
   },
 
-  async getVibe(token, queueTrackId, station = 'user:onyourwave') {
-    const queueParam = queueTrackId ? `&queue=${encodeURIComponent(queueTrackId)}` : '';
-    const cleanStation = station || 'user:onyourwave';
-    if (isLocal) {
-      const res = await fetch(`/api/vibe?token=${encodeURIComponent(token || '')}&station=${encodeURIComponent(cleanStation)}${queueParam}`);
-      return res.json();
-    }
+  waveSeeds: [],
+  waveQueueProvider: null,
+  _waveSession: null,
 
-    const url = `https://api.music.yandex.net/rotor/station/${cleanStation}/tracks?settings2=true${queueParam}`;
-    const [res, libertyTracks] = await Promise.all([
-      fetch(url, { headers: this.getHeaders(token) }),
-      this.getLibertyList()
-    ]);
-    const data = await res.json();
-    const seq = data.result?.sequence || [];
-    const tracks = seq.filter(t => t.track && t.track.title !== 'Музыкальное Upgrade').map(t => {
+  resetWaveSession() {
+    this._waveSession = null;
+  },
+
+  _mapRotorSequence(seq, libertyTracks) {
+    return (seq || []).filter(t => t.track && t.track.title !== 'Музыкальное Upgrade').map(t => {
       const tr = t.track;
       const cover = tr.coverUri
         ? 'https://' + tr.coverUri.replace('%%', '400x400')
@@ -500,21 +535,181 @@ const YandexClient = {
         track: tr
       };
     });
+  },
+
+  _rememberSessionTracks(result) {
+    if (!this._waveSession || !result) return;
+    const seen = new Set(this._waveSession.received || []);
+    for (const item of result.sequence || []) {
+      const id = item && item.track && item.track.id;
+      if (id != null && !seen.has(String(id))) {
+        seen.add(String(id));
+        this._waveSession.received.push(String(id));
+      }
+    }
+    if (this._waveSession.received.length > 200) {
+      this._waveSession.received = this._waveSession.received.slice(-200);
+    }
+  },
+
+  async _waveSessionBatch(token, seeds, queueIds) {
+    const key = seeds.join('|');
+    const headers = { ...this.getHeaders(token), 'Content-Type': 'application/json' };
+    const current = this._waveSession;
+    const sameSession = !!(current && current.key === key && current.token === token);
+    const ids = [];
+    const seenIds = new Set();
+    [...(sameSession ? current.received : []), ...(queueIds || [])].forEach(id => {
+      if (id === null || id === undefined || id === '') return;
+      const k = String(id);
+      if (seenIds.has(k)) return;
+      seenIds.add(k);
+      ids.push(k);
+    });
+    const queue = ids.slice(-100);
+    if (sameSession) {
+      try {
+        const res = await yandexFetch(`https://api.music.yandex.net/rotor/session/${encodeURIComponent(current.id)}/tracks`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ queue })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const result = data && data.result;
+          if (result && !result.unknownSession && !result.terminated && (result.sequence || []).length > 0) {
+            this._rememberSessionTracks(result);
+            return result;
+          }
+        }
+      } catch (e) {
+        console.warn('Rotor session tracks failed, starting a new session:', e);
+      }
+    }
+    const res = await yandexFetch('https://api.music.yandex.net/rotor/session/new', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ seeds, queue, includeTracksInResponse: true })
+    });
+    if (!res.ok) throw new Error(`rotor session new HTTP ${res.status}`);
+    const data = await res.json();
+    const result = data && data.result;
+    if (!result || !result.radioSessionId) throw new Error('rotor session missing id');
+    this._waveSession = { id: result.radioSessionId, key, token, received: [] };
+    this._rememberSessionTracks(result);
+    return result;
+  },
+
+  async getWaveSettings(token) {
+    if (isLocal || !token) return null;
+    try {
+      const res = await yandexFetch('https://api.music.yandex.net/rotor/wave/settings?seeds=user%3Aonyourwave', {
+        headers: { ...this.getHeaders(token), 'Accept-Language': 'ru' }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const result = data && data.result;
+      if (!result) return null;
+      const out = { activity: [], diversity: [], moodEnergy: [], language: [] };
+      for (const block of result.blocks || []) {
+        if (block && block.type && block.type !== 'contexts') continue;
+        for (const raw of block.items || []) {
+          const item = raw && raw.station ? raw.station : raw;
+          const id = item && item.id;
+          if (!id || !id.type || !id.tag || !item.name) continue;
+          if (id.type === 'user') continue;
+          out.activity.push({ seed: `${id.type}:${id.tag}`, name: item.name });
+        }
+      }
+      const restrictions = result.settingRestrictions || {};
+      const prefix = { diversity: 'settingDiversity', moodEnergy: 'settingMoodEnergy', language: 'settingLanguage' };
+      for (const key of ['diversity', 'moodEnergy', 'language']) {
+        for (const v of (restrictions[key] && restrictions[key].possibleValues) || []) {
+          if (!v || v.unspecified || !v.name) continue;
+          if (['all', 'default', 'any'].includes(String(v.value))) continue;
+          out[key].push({ seed: v.serializedSeed || `${prefix[key]}:${v.value}`, name: v.name });
+        }
+      }
+      return out;
+    } catch (e) {
+      console.warn('Wave settings unavailable:', e);
+      return null;
+    }
+  },
+
+  async getVibe(token, queueTrackId, station = 'user:onyourwave') {
+    if(FckLocal.custom(queueTrackId)||FckLocal.custom(String(station).replace(/^track:/,'')))throw Error('Волна недоступна для локального трека');
+    const queueParam = queueTrackId ? `&queue=${encodeURIComponent(queueTrackId)}` : '';
+    const cleanStation = station || 'user:onyourwave';
+    if (isLocal) {
+      const res = await yandexFetch(`/api/vibe?token=${encodeURIComponent(token || '')}&station=${encodeURIComponent(cleanStation)}${queueParam}`);
+      return res.json();
+    }
+
+    if (cleanStation === 'user:onyourwave' && token) {
+      try {
+        const seeds = ['user:onyourwave', ...(this.waveSeeds || [])];
+        let queueIds = [];
+        try { queueIds = typeof this.waveQueueProvider === 'function' ? (this.waveQueueProvider() || []) : []; } catch (_) {}
+        if (queueTrackId && !queueIds.map(String).includes(String(queueTrackId))) queueIds.push(queueTrackId);
+        const [result, libertyList] = await Promise.all([
+          this._waveSessionBatch(token, seeds, queueIds),
+          this.getLibertyList()
+        ]);
+        const sessionTracks = this._mapRotorSequence(result.sequence || [], libertyList);
+        if (sessionTracks.length > 0) {
+          return { shadowbanned: false, tracks: sessionTracks, batchId: result.batchId, viaSession: true, lastTrackId: sessionTracks[sessionTracks.length - 1].id };
+        }
+      } catch (e) {
+        console.warn('Rotor session unavailable, falling back to station endpoint:', e);
+        this._waveSession = null;
+      }
+    }
+
+    const url = `https://api.music.yandex.net/rotor/station/${cleanStation}/tracks?settings2=true${queueParam}`;
+    const [res, libertyTracks] = await Promise.all([
+      yandexFetch(url, { headers: this.getHeaders(token) }),
+      this.getLibertyList()
+    ]);
+    const data = await res.json();
+    const seq = data.result?.sequence || [];
+    const tracks = this._mapRotorSequence(seq, libertyTracks);
     return {
       shadowbanned: tracks.length === 0 && seq.length > 0,
       tracks,
-      batchId: data.result?.batchId
+      batchId: data.result?.batchId,
+      lastTrackId: tracks.length ? tracks[tracks.length - 1].id : null
     };
   },
 
   async sendFeedback(type, trackId, batchId, duration, token, station = 'user:onyourwave', trackLengthSeconds) {
+    if(FckLocal.custom(trackId))return {local:true};
     const cleanStation = station || 'user:onyourwave';
     if (isLocal) {
-      return fetch('/api/feedback', {
+      return yandexFetch('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, batchId, trackId, type, duration, station: cleanStation, trackLengthSeconds })
       });
+    }
+
+    const session = this._waveSession;
+    if (cleanStation === 'user:onyourwave' && session && session.token === token) {
+      const event = { type, timestamp: new Date().toISOString() };
+      if (type !== 'radioStarted') event.trackId = String(trackId);
+      if (type === 'trackFinished' || type === 'skip') {
+        event.totalPlayedSeconds = duration !== undefined ? duration : 0;
+      }
+      try {
+        const res = await yandexFetch(`https://api.music.yandex.net/rotor/session/${encodeURIComponent(session.id)}/feedback`, {
+          method: 'POST',
+          headers: { ...this.getHeaders(token), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event, batchId: batchId || undefined, from: 'mobile-radio-user-onyourwave' })
+        });
+        if (res.ok) return res;
+      } catch (e) {
+        console.warn('Rotor session feedback failed:', e);
+      }
     }
 
     const body = {
@@ -532,7 +727,7 @@ const YandexClient = {
       body.trackLengthSeconds = Math.round(trackLengthSeconds);
     }
     const batchParam = batchId ? `?batch-id=${encodeURIComponent(batchId)}` : '';
-    return fetch(`https://api.music.yandex.net/rotor/station/${cleanStation}/feedback${batchParam}`, {
+    return yandexFetch(`https://api.music.yandex.net/rotor/station/${cleanStation}/feedback${batchParam}`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(token),
@@ -542,14 +737,14 @@ const YandexClient = {
     });
   },
 
-  async setVibeSettings(moodEnergy = 'all', diversity = 'default', token) {
+  async setVibeSettings(moodEnergy = 'all', diversity = 'default', token, language = 'any') {
     if (!token) return { success: false };
     if (isLocal) {
       try {
-        const res = await fetch('/api/vibe?action=settings', {
+        const res = await yandexFetch('/api/vibe?action=settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token, moodEnergy, diversity })
+          body: JSON.stringify({ token, moodEnergy, diversity, language })
         });
         return res.json();
       } catch (e) {
@@ -559,7 +754,7 @@ const YandexClient = {
     }
 
     try {
-      const res = await fetch('https://api.music.yandex.net/rotor/station/user:onyourwave/settings3', {
+      const res = await yandexFetch('https://api.music.yandex.net/rotor/station/user:onyourwave/settings3', {
         method: 'POST',
         headers: {
           ...this.getHeaders(token),
@@ -568,6 +763,7 @@ const YandexClient = {
         body: JSON.stringify({
           moodEnergy: moodEnergy || 'all',
           diversity: diversity || 'default',
+          language: language || 'any',
           type: 'rotor'
         })
       });
@@ -580,15 +776,16 @@ const YandexClient = {
 
   async search(query, token) {
     if (isLocal) {
-      const res = await fetch(`/api/search?query=${encodeURIComponent(query)}&token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/search?query=${encodeURIComponent(query)}&token=${encodeURIComponent(token || '')}`);
       return res.json();
     }
 
     const [res, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/search?text=${encodeURIComponent(query)}&type=all&page=0&nocorrect=false`, { headers: this.getHeaders(token) }),
+      yandexFetch(`https://api.music.yandex.net/search?text=${encodeURIComponent(query)}&type=all&page=0&nocorrect=false`, { headers: this.getHeaders(token) }),
       this.getLibertyList()
     ]);
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error("Search request failed");
     const tracks = (data.result?.tracks?.results || []).map(t => {
       const cover = t.coverUri
         ? 'https://' + t.coverUri.replace('%%', '400x400')
@@ -612,20 +809,92 @@ const YandexClient = {
       name: a.name,
       coverUri: a.cover?.uri ? 'https://' + a.cover.uri.replace('%%', '400x400') : ''
     }));
-    return { tracks, artists };
+    const albums = (data.result?.albums?.results || []).map(a => ({
+      id: a.id,
+      title: a.title,
+      artists: (a.artists || []).map(artist => artist.name).filter(Boolean),
+      year: a.year || a.releaseDate?.slice?.(0, 4) || '',
+      coverUri: a.coverUri
+        ? 'https://' + a.coverUri.replace('%%', '400x400')
+        : a.cover?.uri
+          ? 'https://' + a.cover.uri.replace('%%', '400x400')
+          : ''
+    }));
+    const playlists = (data.result?.playlists?.results || []).map(item => {
+      const playlist = item.playlist || item;
+      return {
+        uid: playlist.uid || playlist.owner?.uid,
+        kind: playlist.kind,
+        title: playlist.title,
+        trackCount: playlist.trackCount || 0,
+        coverUri: playlist.cover?.uri
+          ? 'https://' + playlist.cover.uri.replace('%%', '400x400')
+          : playlist.coverUri
+            ? 'https://' + playlist.coverUri.replace('%%', '400x400')
+            : ''
+      };
+    }).filter(playlist => playlist.kind != null);
+    return { tracks, artists, albums, playlists };
+  },
+
+  async getTasteRecommendations(token) {
+    if (!token) return [];
+    const landingResponse = await yandexFetch('https://api.music.yandex.net/landing3?blocks=personalplaylists', {
+      headers: this.getHeaders(token)
+    });
+    if (!landingResponse.ok) throw new Error(`Personal recommendations failed: ${landingResponse.status}`);
+    const landing = await landingResponse.json();
+    const block = (landing.result?.blocks || []).find(item =>
+      item.type === 'personal-playlists' || item.type === 'personalplaylists'
+    );
+    const entities = block?.entities || [];
+    console.info('[Yandex] personalized search block:', Boolean(block), 'entries:', entities.length);
+    for (const entity of entities) {
+      const data = entity.data || entity;
+      const candidates = [data, data.data, data.playlist, data.data?.playlist, entity];
+      const playlist = candidates.find(candidate => candidate && candidate.kind != null) || data;
+      const kind = playlist.kind;
+      const uid = playlist.uid || playlist.owner?.uid || data.uid || data.owner?.uid;
+      console.info('[Yandex] personalized candidate:', entity.type || 'unknown', 'keys:', Object.keys(playlist).join(','), 'hasUid:', Boolean(uid), 'hasKind:', kind != null, 'ready:', playlist.ready);
+      if (kind == null || playlist.ready === false) continue;
+      try {
+        const playlistUid = uid || await this.getUid(token);
+        if (!playlistUid) continue;
+        const response = await yandexFetch(`https://api.music.yandex.net/users/${encodeURIComponent(playlistUid)}/playlists/${encodeURIComponent(kind)}`, {
+          headers: this.getHeaders(token)
+        });
+        if (!response.ok) continue;
+        const playlistData = await response.json();
+        const result = playlistData.result || {};
+        const tracks = (result.tracks || []).map((entry, index) => {
+          const track = entry.track || entry;
+          const coverUri = track.coverUri || track.albums?.[0]?.coverUri || '';
+          return {
+            id: track.id,
+            title: track.title || '',
+            artists: (track.artists || []).map(artist => artist.name).filter(Boolean).join(', '),
+            coverUri: coverUri ? `https://${coverUri.replace('%%', '200x200')}` : '',
+            position: index + 1
+          };
+        }).filter(track => track.id && track.title);
+        if (tracks.length) return tracks;
+      } catch (_) {}
+    }
+    return [];
   },
 
   async getArtist(artistId, token) {
     if (isLocal) {
-      const res = await fetch(`/api/artist?id=${encodeURIComponent(artistId)}&token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/artist?id=${encodeURIComponent(artistId)}&token=${encodeURIComponent(token || '')}`);
       return res.json();
     }
 
     const [res, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/artists/${artistId}/brief-info`, { headers: this.getHeaders(token) }),
+      yandexFetch(`https://api.music.yandex.net/artists/${artistId}/brief-info`, { headers: this.getHeaders(token) }),
       this.getLibertyList()
     ]);
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error("Artist request failed");
     const artist = data.result?.artist || {};
     const popularTracks = (data.result?.popularTracks || []).map(t => {
       const cover = t.coverUri
@@ -672,22 +941,56 @@ const YandexClient = {
       id: artist.id,
       name: artist.name,
       coverUri: artistCover,
+      photos: (data.result?.allCovers || []).filter(cover => cover.type === 'from-artist-photos').map(cover => FckCatalog.image(cover.uri)).filter(Boolean),
       tracks: popularTracks,
       albums
     };
   },
 
-  async getAlbum(albumId, token) {
+  async getArtistTracks(artistId, token, page = 0, pageSize = 100) {
     if (isLocal) {
-      const res = await fetch(`/api/album?id=${encodeURIComponent(albumId)}&token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/artist-tracks?id=${encodeURIComponent(artistId)}&page=${page}&pageSize=${pageSize}&token=${encodeURIComponent(token || '')}`);
       return res.json();
     }
 
     const [res, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/albums/${albumId}/with-tracks`, { headers: this.getHeaders(token) }),
+      yandexFetch(`https://api.music.yandex.net/artists/${encodeURIComponent(artistId)}/tracks?page=${page}&page-size=${pageSize}`, { headers: this.getHeaders(token) }),
+      this.getLibertyList()
+    ]);
+    if (!res.ok) throw new Error(`Artist tracks request failed (${res.status})`);
+    const data = await res.json();
+    const result = data.result || {};
+    const tracks = (result.tracks || []).map((entry) => {
+      const track = entry.track || entry;
+      const album = track.albums?.[0];
+      const coverUri = track.coverUri || album?.coverUri || '';
+      return {
+        id: track.id,
+        title: track.title || '',
+        version: track.version || '',
+        artists: (track.artists || []).map((artist) => artist.name).join(', '),
+        durationMs: track.durationMs || 0,
+        coverUri: coverUri ? `https://${coverUri.replace(/^https?:\/\//, '').replace('%%', '400x400')}` : '',
+        explicit: Boolean(track.contentWarning === 'explicit' || track.explicit),
+        isLiberty: Boolean(libertyTracks && libertyTracks[String(track.id)]),
+        track
+      };
+    }).filter((track) => track.id != null && track.title);
+    return { tracks, pager: result.pager || data.pager || null };
+  },
+
+  async getAlbum(albumId, token) {
+    if (isLocal) {
+      const res = await yandexFetch(`/api/album?id=${encodeURIComponent(albumId)}&token=${encodeURIComponent(token || '')}`);
+      return res.json();
+    }
+
+    const [res, libertyTracks] = await Promise.all([
+      yandexFetch(`https://api.music.yandex.net/albums/${albumId}/with-tracks`, { headers: this.getHeaders(token) }),
       this.getLibertyList()
     ]);
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error("Album request failed");
     const album = data.result || {};
     const rawTracks = (album.volumes || []).flat();
     const tracks = rawTracks.map(t => {
@@ -713,14 +1016,15 @@ const YandexClient = {
       title: album.title,
       artists: album.artists || [],
       year: album.year,
-      coverUri: album.coverUri ? 'https://' + album.coverUri.replace('%%', '400x400') : 'favicon.png',
+      volumes: (album.volumes || []).map(disk => disk.map(t => ({ id: t.id, title: t.title }))),
+      coverUri: album.coverUri ? 'https://' + album.coverUri.replace('%%', '400x400') : 'cover-placeholder.svg',
       tracks
     };
   },
 
   async getPlaylists(token) {
     if (isLocal) {
-      const res = await fetch(`/api/playlists?token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/playlists?token=${encodeURIComponent(token || '')}`);
       const data = await res.json();
       if (data.playlists) {
         data.playlists = data.playlists.filter(p => !p.title || !p.title.startsWith('_ym_stats:'));
@@ -729,17 +1033,19 @@ const YandexClient = {
     }
 
     const uid = await this.getUid(token);
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/list`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/list`, {
       headers: this.getHeaders(token)
     });
     const data = await res.json();
     const playlists = (data.result || [])
       .filter(p => !p.title || !p.title.startsWith('_ym_stats:'))
       .map(p => ({
+        uid: p.uid || p.owner?.uid || uid,
+        revision:p.revision,
         kind: p.kind,
         title: p.title,
         trackCount: p.trackCount,
-        coverUri: p.cover?.uri ? 'https://' + p.cover.uri.replace('%%', '400x400') : (p.ogImage ? 'https://' + p.ogImage.replace('%%', '400x400') : 'favicon.png')
+        coverUri: p.cover?.uri ? 'https://' + p.cover.uri.replace('%%', '400x400') : (p.ogImage ? 'https://' + p.ogImage.replace('%%', '400x400') : 'cover-placeholder.svg')
       }));
     return { playlists };
   },
@@ -747,7 +1053,7 @@ const YandexClient = {
   async getUserPlaylistsRaw(token) {
     if (isLocal) {
       try {
-        const res = await fetch(`/api/playlists?raw=1&token=${encodeURIComponent(token || '')}`);
+        const res = await yandexFetch(`/api/playlists?raw=1&token=${encodeURIComponent(token || '')}`);
         const data = await res.json();
         return data.playlists || [];
       } catch(e) {
@@ -755,7 +1061,7 @@ const YandexClient = {
       }
     }
     const uid = await this.getUid(token);
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/list`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/list`, {
       headers: this.getHeaders(token)
     });
     const data = await res.json();
@@ -765,7 +1071,7 @@ const YandexClient = {
   async createPrivatePlaylist(title, token) {
     if (isLocal) {
       try {
-        const res = await fetch('/api/playlists', {
+        const res = await yandexFetch('/api/playlists', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'create', title, token })
@@ -779,7 +1085,7 @@ const YandexClient = {
     const params = new URLSearchParams();
     params.append('title', title);
     params.append('visibility', 'private');
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/create`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/create`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(token),
@@ -788,13 +1094,14 @@ const YandexClient = {
       body: params.toString()
     });
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error("Create playlist request failed");
     return data.result;
   },
 
   async renamePlaylist(kind, newTitle, token) {
     if (isLocal) {
       try {
-        const res = await fetch('/api/playlists', {
+        const res = await yandexFetch('/api/playlists', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'rename', kind, title: newTitle, token })
@@ -807,7 +1114,7 @@ const YandexClient = {
     const uid = await this.getUid(token);
     const params = new URLSearchParams();
     params.append('value', newTitle);
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}/name`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}/name`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(token),
@@ -819,18 +1126,19 @@ const YandexClient = {
     return data.result;
   },
 
-  async getPlaylist(kind, token) {
+  async getPlaylist(kind, token, ownerUid = null) {
     if (isLocal) {
-      const res = await fetch(`/api/playlist?kind=${encodeURIComponent(kind)}&token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/playlist?kind=${encodeURIComponent(kind)}&token=${encodeURIComponent(token || '')}`);
       return res.json();
     }
 
-    const uid = await this.getUid(token);
+    const uid = ownerUid || await this.getUid(token);
     const [res, libertyTracks] = await Promise.all([
-      fetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}`, { headers: this.getHeaders(token) }),
+      yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}`, { headers: this.getHeaders(token) }),
       this.getLibertyList()
     ]);
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error("Playlist request failed");
     const pl = data.result || {};
     const rawTracks = pl.tracks || [];
     const trackIds = rawTracks.map(t => t.id || t.track?.id).filter(Boolean);
@@ -862,7 +1170,7 @@ const YandexClient = {
         const chunkSize = 200;
         for (let i = 0; i < trackIds.length; i += chunkSize) {
           const chunk = trackIds.slice(i, i + chunkSize);
-          const tracksRes = await fetch('https://api.music.yandex.net/tracks', {
+          const tracksRes = await yandexFetch('https://api.music.yandex.net/tracks', {
             method: 'POST',
             headers: {
               ...this.getHeaders(token),
@@ -895,15 +1203,16 @@ const YandexClient = {
     }
 
     return {
+      uid,kind,revision:pl.revision,trackCount:pl.trackCount,
       title: pl.title,
-      coverUri: pl.cover?.uri ? 'https://' + pl.cover.uri.replace('%%', '400x400') : 'favicon.png',
+      coverUri: pl.cover?.uri ? 'https://' + pl.cover.uri.replace('%%', '400x400') : 'cover-placeholder.svg',
       tracks
     };
   },
 
   async addTrackToPlaylist(kind, trackId, albumId, token) {
     if (isLocal) {
-      const res = await fetch('/api/playlist-add', {
+      const res = await yandexFetch('/api/playlist-add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind, trackId, albumId, token })
@@ -912,7 +1221,7 @@ const YandexClient = {
     }
 
     const uid = await this.getUid(token);
-    const plRes = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}`, { headers: this.getHeaders(token) });
+    const plRes = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}`, { headers: this.getHeaders(token) });
     const plData = await plRes.json();
     const revision = plData.result?.revision || 0;
 
@@ -920,7 +1229,7 @@ const YandexClient = {
     if (albumId) trackObj.albumId = String(albumId);
 
     const diff = JSON.stringify([{ op: 'insert', at: 0, tracks: [trackObj] }]);
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}/change-relative`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/playlists/${kind}/change-relative`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(token),
@@ -928,12 +1237,13 @@ const YandexClient = {
       },
       body: `diff=${encodeURIComponent(diff)}&revision=${revision}`
     });
-    return { success: res.ok };
+    const changed=await res.json();
+    return { success: res.ok&&!changed.error, playlist: changed.result ? {...changed.result, coverUri:FckCatalog.image(changed.result)} : null };
   },
 
   async like(trackId, action, token) {
     if (isLocal) {
-      const res = await fetch('/api/like', {
+      const res = await yandexFetch('/api/like', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trackId, action, token })
@@ -943,7 +1253,7 @@ const YandexClient = {
 
     const uid = await this.getUid(token);
     const endpoint = action === 'like' ? 'add-multiple' : 'remove';
-    const res = await fetch(`https://api.music.yandex.net/users/${uid}/likes/tracks/${endpoint}`, {
+    const res = await yandexFetch(`https://api.music.yandex.net/users/${uid}/likes/tracks/${endpoint}`, {
       method: 'POST',
       headers: {
         ...this.getHeaders(token),
@@ -956,7 +1266,7 @@ const YandexClient = {
 
   async getFeed(token) {
     if (isLocal) {
-      const res = await fetch(`/api/feed?token=${encodeURIComponent(token || '')}`);
+      const res = await yandexFetch(`/api/feed?token=${encodeURIComponent(token || '')}`);
       return res.json();
     }
 
@@ -993,7 +1303,7 @@ const YandexClient = {
 
       // 1. Официальный плейлист редакции Яндекса «Громкие новинки месяца» (103372440:1175)
       try {
-        const plRes = await fetch('https://api.music.yandex.net/users/103372440/playlists/1175', {
+        const plRes = await yandexFetch('https://api.music.yandex.net/users/103372440/playlists/1175', {
           headers: this.getHeaders(token)
         });
         const plData = await plRes.json();
@@ -1009,7 +1319,7 @@ const YandexClient = {
       // 2. Если мало треков, дополняем «Громкие новинки: поп» (103372440:2440)
       if (extractedTracks.length < 15) {
         try {
-          const popRes = await fetch('https://api.music.yandex.net/users/103372440/playlists/2440', {
+          const popRes = await yandexFetch('https://api.music.yandex.net/users/103372440/playlists/2440', {
             headers: this.getHeaders(token)
           });
           const popData = await popRes.json();
@@ -1036,7 +1346,7 @@ const YandexClient = {
 
   async authDeviceCode() {
     if (isLocal) {
-      const res = await fetch('/api/auth?action=code');
+      const res = await yandexFetch('/api/auth?action=code');
       return res.json();
     }
 
@@ -1046,7 +1356,7 @@ const YandexClient = {
       device_id: 'ym_client_' + Math.random().toString(36).substring(2, 12),
       device_name: 'Yandex Music Mobile'
     });
-    const res = await fetch('https://oauth.yandex.ru/device/code', {
+    const res = await yandexFetch('https://oauth.yandex.ru/device/code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString()
@@ -1056,7 +1366,7 @@ const YandexClient = {
 
   async authDevicePoll(device_code) {
     if (isLocal) {
-      const res = await fetch(`/api/auth?action=poll&device_code=${encodeURIComponent(device_code)}`);
+      const res = await yandexFetch(`/api/auth?action=poll&device_code=${encodeURIComponent(device_code)}`);
       return res.json();
     }
 
@@ -1067,7 +1377,7 @@ const YandexClient = {
       client_secret: this.CLIENT_SECRET
     });
     try {
-      const res = await fetch('https://oauth.yandex.ru/token', {
+      const res = await yandexFetch('https://oauth.yandex.ru/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString()
@@ -1096,14 +1406,14 @@ const YandexClient = {
   async getServerStats(uid) {
     if (!uid) throw new Error('no uid');
     const url = `${this.STATS_API_BASE}/api/stats?uid=${encodeURIComponent(uid)}&_t=${Date.now()}`;
-    const res = await fetch(url);
+    const res = await yandexFetch(url);
     if (!res.ok) throw new Error('stats HTTP ' + res.status);
     return res.json();
   },
 
   async saveServerStats(uid, stats) {
     if (!uid) throw new Error('no uid');
-    const res = await fetch(`${this.STATS_API_BASE}/api/stats`, {
+    const res = await yandexFetch(`${this.STATS_API_BASE}/api/stats`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ uid, ...(stats || {}) })
@@ -1141,21 +1451,21 @@ const YandexClient = {
 
     let info;
     try {
-      const res = await fetch(
+      const res = await yandexFetch(
         `https://api.music.yandex.net/tracks/${encodeURIComponent(idStr)}/lyrics?format=${format}&durationMs=${encodeURIComponent(duration)}&timeStamp=${timeStamp}&sign=${encodeURIComponent(sign)}`,
         { headers: this.getHeaders(token) }
       );
       yandexDiag(`lyrics response track=${idStr} format=${format} http=${res.status}`);
       if (!res.ok) {
         console.warn('Lyrics request failed:', res.status, format);
-        return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+        return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
       }
       const data = await res.json();
       info = data.result || null;
       yandexDiag(`lyrics payload track=${idStr} format=${format} keys=${info ? Object.keys(info).join(',') : 'none'}`);
     } catch (e) {
       console.warn('Lyrics request error:', e?.message || e);
-      return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+      return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
     }
     if (!info) return null;
 
@@ -1174,15 +1484,15 @@ const YandexClient = {
 
     const downloadUrl = info.downloadUrl || info.url || info.result?.downloadUrl || info.result?.url;
     if (!downloadUrl) {
-      return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+      return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
     }
 
     try {
-      const textRes = await fetch(downloadUrl, { headers: { Accept: 'text/plain,*/*' } });
+      const textRes = await yandexFetch(downloadUrl, { headers: { Accept: 'text/plain,*/*' } });
       yandexDiag(`lyrics cdn track=${idStr} format=${format} http=${textRes.status}`);
-      if (!textRes.ok) return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+      if (!textRes.ok) return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
       const text = await textRes.text();
-      if (!text.trim()) return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+      if (!text.trim()) return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
       return {
         lyricId: info.lyricId || info.lyricsId || info.externalLyricId || null,
         writers: Array.isArray(info.writers) ? info.writers : [],
@@ -1190,7 +1500,9 @@ const YandexClient = {
         text
       };
     } catch (e) {
-      return preferSync ? this.getLyrics(trackId, token, false, duration) : null;
+      return preferSync ? fckYandexLyrics(trackId, token, false, duration) : null;
     }
   }
 };
+
+installFckCatalog(YandexClient);

@@ -74,7 +74,9 @@
 
     iget-object v0, p0, Lcom/ymliberty/app/CoverLoaderRunnable;->mService:Lcom/ymliberty/app/MediaPlaybackService;
 
-    invoke-virtual {v0, v2}, Lcom/ymliberty/app/MediaPlaybackService;->onCoverLoaded(Landroid/graphics/Bitmap;)V
+    iget-object v1, p0, Lcom/ymliberty/app/CoverLoaderRunnable;->mUrlString:Ljava/lang/String;
+
+    invoke-virtual {v0, v1, v2}, Lcom/ymliberty/app/MediaPlaybackService;->onCoverLoaded(Ljava/lang/String;Landroid/graphics/Bitmap;)V
     :try_end_0
     .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
 

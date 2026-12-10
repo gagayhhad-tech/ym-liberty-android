@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" viewBox="0 0 24 24">
+<symbol id="play" viewBox="0 0 24 24"><path d="M8 5.5 19 12 8 18.5Z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/></symbol>
+<symbol id="previous" viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M18.5 5.5v13L9 12z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="next" viewBox="0 0 24 24"><path d="M18 5v14"/><path d="M5.5 5.5v13L15 12z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="shuffle" viewBox="0 0 24 24"><path d="M15 4h5v5M20 4l-7 7M4 7h2.2c1.7 0 2.7.8 3.7 2l4.2 6c1 1.4 2.1 2 3.8 2H20M15 15l5 5m0-5v5h-5M4 17h2.2c1.2 0 2.1-.4 3-1.2"/></symbol>
+<symbol id="repeat" viewBox="0 0 24 24"><path d="M18 8l3-3-3-3M3 11V9a4 4 0 0 1 4-4h14M6 16l-3 3 3 3m15-8v2a4 4 0 0 1-4 4H3"/></symbol>
+<symbol id="queue" viewBox="0 0 24 24"><path d="m3 7 4 4-4 4zM10 8h11M10 12h11M10 16h11M3 20h18"/></symbol>
+<symbol id="grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></symbol>
+<symbol id="lyrics" viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h9M9 16h6"/><path d="M9 9.5v.7m2-1.6v1.6m2-2.3v2.3"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
+<symbol id="heart" viewBox="0 0 24 24"><path d="M20.8 8.7c0 5.2-8.8 10.1-8.8 10.1S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.5a4.7 4.7 0 0 1 8.8 2.2z"/></symbol>
+<symbol id="heart-fill" viewBox="0 0 24 24"><path d="M20.8 8.7c0 5.2-8.8 10.1-8.8 10.1S3.2 13.9 3.2 8.7A4.7 4.7 0 0 1 12 6.5a4.7 4.7 0 0 1 8.8 2.2z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="playlist" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M7 8v7l4-3.5zM13.5 9h4M13.5 12h4M13.5 15h3"/></symbol>
+</svg>

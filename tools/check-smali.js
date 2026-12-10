@@ -182,7 +182,7 @@ for (const file of allFiles) {
     // label is also reachable via a branch, or if the instruction above can fall
     // through into it. ART rejects the whole class when this is wrong.
     const handlerTargets = new Set();
-    for (const cm of body.matchAll(/\.catch\s+\S+\s+\{([^}]*)\}\s+(:\w+)/g)) {
+    for (const cm of body.matchAll(/\.(?:catch\s+\S+|catchall)\s+\{([^}]*)\}\s+(:\w+)/g)) {
       handlerTargets.add(cm[2]);
     }
     const lines = body.split(/\r?\n/);

@@ -1,10 +1,18 @@
-const CACHE_NAME = "ym-liberty-v9";
+const CACHE_NAME = "ym-liberty-v12";
 const ASSETS_TO_CACHE = [
   "./",
   "index.html",
   "app.css",
   "app.js",
   "yandex.js",
+  "fck-censor.js",
+  "fck-local.js",
+  "fck-ui.js",
+  "fck-lyrics.js",
+  "playlist-state.js",
+  "cover-placeholder.svg",
+  "ui-icons.svg",
+  "player-icons.svg",
   "manifest.json",
   "favicon.png",
   "icon-192.png",
@@ -30,6 +38,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if(event.request.method!=='GET'||new URL(event.request.url).origin!==self.location.origin)return;
   // Never cache API or streaming media
   if (
     event.request.url.includes("/api/") ||

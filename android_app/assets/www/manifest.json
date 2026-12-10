@@ -4,9 +4,9 @@
   "description": "Мобильный плеер Яндекс Музыки без цензуры",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#121212",
-  "theme_color": "#121212",
-  "orientation": "portrait-primary",
+  "background_color": "#08090c",
+  "theme_color": "#08090c",
+  "orientation": "any",
   "icons": [
     {
       "src": "icon-192.png",

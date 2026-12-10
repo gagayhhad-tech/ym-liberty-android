@@ -65,35 +65,11 @@
 
     iget-object v0, p0, Lcom/ymliberty/app/MainActivity;->mWebView:Landroid/webkit/WebView;
 
-    if-eqz v0, :cond_10
-
-    invoke-virtual {v0}, Landroid/webkit/WebView;->canGoBack()Z
-
-    move-result v0
-
-    if-eqz v0, :cond_10
-
-    iget-object v0, p0, Lcom/ymliberty/app/MainActivity;->mWebView:Landroid/webkit/WebView;
-
-    invoke-virtual {v0}, Landroid/webkit/WebView;->goBack()V
-
-    return-void
-
-    :cond_10
-    # This is a single-page app, so canGoBack() is always false. Ask the page
-    # whether it wants to consume the gesture (close player/modal, go back a
-    # view) before letting the Activity finish.
+    # The page owns navigation. Ask it to close the top surface or return to
+    # the previous view, and never let the Activity finish on system Back.
+    if-eqz v0, :cond_exit
     invoke-direct {p0}, Lcom/ymliberty/app/MainActivity;->dispatchBackToWebView()Z
-
-    move-result v0
-
-    if-eqz v0, :cond_fallback
-
-    return-void
-
-    :cond_fallback
-    invoke-super {p0}, Landroid/app/Activity;->onBackPressed()V
-
+    :cond_exit
     return-void
 .end method
 
@@ -110,7 +86,7 @@
 
     :cond_go
     :try_start_0
-    const-string v1, "typeof window.handleAndroidBack === \'function\' ? (window.handleAndroidBack() ? \'true\' : \'false\') : \'handled\'"
+    const-string v1, "typeof window.handleAndroidBack === \'function\' ? window.handleAndroidBack() : true"
 
     new-instance v2, Lcom/ymliberty/app/AndroidBackCallback;
 
@@ -370,6 +346,8 @@
 
     iget-object v0, p0, Lcom/ymliberty/app/MainActivity;->mWebView:Landroid/webkit/WebView;
 
+    invoke-static {p0, v0}, Lcom/ymliberty/app/FckNative;->install(Landroid/app/Activity;Landroid/webkit/WebView;)V
+
     const-string v1, "file:///android_asset/www/index.html"
 
     invoke-virtual {v0, v1}, Landroid/webkit/WebView;->loadUrl(Ljava/lang/String;)V
@@ -399,5 +377,15 @@
     :cond_7
     invoke-super {p0}, Landroid/app/Activity;->onDestroy()V
 
+    return-void
+.end method
+
+.method protected onActivityResult(IILandroid/content/Intent;)V
+    .locals 1
+    invoke-static {p1, p2, p3}, Lcom/ymliberty/app/FckNative;->result(IILandroid/content/Intent;)Z
+    move-result v0
+    if-nez v0, :fck_result_done
+    invoke-super {p0, p1, p2, p3}, Landroid/app/Activity;->onActivityResult(IILandroid/content/Intent;)V
+    :fck_result_done
     return-void
 .end method

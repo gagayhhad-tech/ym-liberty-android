@@ -1,0 +1,13 @@
+YM Liberty 2.0 — catalog attribution
+
+FckCensor: https://github.com/Hazzz895/FckCensor
+Copyright (c) 2025 Hazzz895. MIT license: FckCensor-MIT.txt.
+The YM Liberty adapter independently implements the documented v2 data format;
+it does not execute or embed the addon runtime.
+
+Catalog and audio source: https://github.com/Hazzz895/FckCensorData
+https://raw.githubusercontent.com/Hazzz895/FckCensorData/main/list_v2.json
+Catalog is fetched at runtime and cached on the user's device.
+No separate data license was found at the repository's LICENSE endpoint on
+2026-11-14. The addon's MIT license does not grant rights to audio recordings.
+Audio and metadata retain their respective owners' rights.

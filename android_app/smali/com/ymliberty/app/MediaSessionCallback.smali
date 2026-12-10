@@ -70,3 +70,15 @@
 
     return-void
 .end method
+
+.method public onStop()V
+    .registers 2
+    invoke-static {}, Lcom/ymliberty/app/MediaPlaybackService;->clearNoisyResume()V
+    const-string v0, "stop"
+    invoke-static {v0}, Lcom/ymliberty/app/MainActivity;->onMediaAction(Ljava/lang/String;)V
+    sget-object v0, Lcom/ymliberty/app/MediaPlaybackService;->sInstance:Lcom/ymliberty/app/MediaPlaybackService;
+    if-eqz v0, :media_stop_done
+    invoke-static {v0}, Lcom/ymliberty/app/MediaPlaybackService;->access$stopIdle(Lcom/ymliberty/app/MediaPlaybackService;)V
+    :media_stop_done
+    return-void
+.end method

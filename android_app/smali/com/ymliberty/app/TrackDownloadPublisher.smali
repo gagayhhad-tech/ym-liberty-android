@@ -16,7 +16,7 @@
     move-result-object v1
     new-instance v2, Landroid/content/ContentValues;
     invoke-direct {v2}, Landroid/content/ContentValues;-><init>()V
-    const-string v4, "display_name"
+    const-string v4, "_display_name"
     invoke-virtual {v2, v4, p2}, Landroid/content/ContentValues;->put(Ljava/lang/String;Ljava/lang/String;)V
 
     const-string v4, ".flac"
@@ -26,6 +26,13 @@
     const-string v4, "audio/flac"
     goto :cond_publish_mime
     :cond_publish_mp3
+    const-string v4, ".m4a"
+    invoke-virtual {p2, v4}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v4
+    if-eqz v4, :publish_mp3_mime
+    const-string v4, "audio/mp4"
+    goto :cond_publish_mime
+    :publish_mp3_mime
     const-string v4, "audio/mpeg"
     :cond_publish_mime
     const-string v5, "mime_type"

@@ -20,45 +20,8 @@
 .end method
 
 # virtual methods
-# JS returns "true" when it consumed the back gesture (closed a modal, the full
-# player, or navigated a view back). Anything else falls through to the default
-# Activity behaviour.
+# The WebView owns navigation. Back must not finish this Activity.
 .method public onReceiveValue(Ljava/lang/Object;)V
-    .registers 4
-
-    :try_start_0
-    if-eqz p1, :cond_finish
-
-    check-cast p1, Ljava/lang/String;
-
-    invoke-virtual {p1}, Ljava/lang/String;->trim()Ljava/lang/String;
-
-    move-result-object v0
-
-    invoke-virtual {v0}, Ljava/lang/String;->toLowerCase()Ljava/lang/String;
-
-    move-result-object v0
-
-    const-string v1, "true"
-
-    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-
-    move-result v0
-
-    if-eqz v0, :cond_finish
-
-    return-void
-
-    :cond_finish
-    iget-object v0, p0, Lcom/ymliberty/app/AndroidBackCallback;->mActivity:Landroid/app/Activity;
-
-    if-eqz v0, :cond_exit
-
-    invoke-virtual {v0}, Landroid/app/Activity;->finish()V
-    :try_end_0
-    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
-
-    :catch_0
-    :cond_exit
+    .registers 2
     return-void
 .end method

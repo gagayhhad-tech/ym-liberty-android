@@ -9,6 +9,11 @@
 .field private final mToCache:Z
 .field private final mKeyBase64:Ljava/lang/String;
 .field private mDownloaded:I
+.field private mLastNotificationTime:J
+.field private mConnection:Ljava/net/HttpURLConnection;
+.field private mInput:Ljava/io/InputStream;
+.field private mOutput:Ljava/io/OutputStream;
+.field private mPartial:Ljava/io/File;
 .field private mLastPercent:I
 
 .method public constructor <init>(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V
@@ -36,6 +41,25 @@
 
 .method private notifyProgress(IZLjava/lang/String;)V
     .registers 16
+    # Coalesce progress so Android's notification rate limit cannot drop completion.
+    invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
+    move-result-wide v5
+    if-nez p2, :notify_now
+    if-nez p3, :notify_now
+    iget-wide v7, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastNotificationTime:J
+    sub-long v7, v5, v7
+    const-wide/16 v9, 0x3e8
+    cmp-long v7, v7, v9
+    if-ltz v7, :notify_webview
+    :notify_now
+    iput-wide v5, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastNotificationTime:J
+    iget-object v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mContext:Landroid/content/Context;
+    iget-object v1, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
+    move v2, p1
+    move v3, p2
+    move-object v4, p3
+    invoke-static {v0, v1, v2, v3, v4}, Lcom/ymliberty/app/DownloadNotifier;->update(Landroid/content/Context;Ljava/lang/String;IZLjava/lang/String;)V
+    :notify_webview
     sget-object v0, Lcom/ymliberty/app/MainActivity;->sInstance:Lcom/ymliberty/app/MainActivity;
     if-eqz v0, :cond_exit
     iget-object v0, v0, Lcom/ymliberty/app/MainActivity;->mWebView:Landroid/webkit/WebView;
@@ -62,12 +86,11 @@
     const/4 v3, 0x0
     invoke-direct {p0, v1, v2, v3}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
 
-    new-instance v1, Ljava/net/URL;
+    iget-object v1, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mContext:Landroid/content/Context;
     iget-object v2, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mUrl:Ljava/lang/String;
-    invoke-direct {v1, v2}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
-    invoke-virtual {v1}, Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
+    invoke-static {v1, v2}, Lcom/ymliberty/app/FckNative;->openDownload(Landroid/content/Context;Ljava/lang/String;)Ljava/net/HttpURLConnection;
     move-result-object v1
-    check-cast v1, Ljava/net/HttpURLConnection;
+    iput-object v1, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mConnection:Ljava/net/HttpURLConnection;
 
     const/16 v2, 0x3a98
     invoke-virtual {v1, v2}, Ljava/net/HttpURLConnection;->setConnectTimeout(I)V
@@ -135,13 +158,20 @@
     invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v5
     invoke-direct {v4, v2, v5}, Ljava/io/File;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    iput-object v4, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mPartial:Ljava/io/File;
 
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getInputStream()Ljava/io/InputStream;
     move-result-object v5
 
+    iput-object v5, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mInput:Ljava/io/InputStream;
+
     # Yandex get-file-info returns AES-CTR encrypted audio. Decrypt while
     # streaming so no second copy of the track is kept in memory.
     iget-object v6, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mKeyBase64:Ljava/lang/String;
+    if-eqz v6, :plain_audio
+    invoke-virtual {v6}, Ljava/lang/String;->isEmpty()Z
+    move-result v7
+    if-nez v7, :plain_audio
     const/4 v7, 0x0
     invoke-static {v6, v7}, Landroid/util/Base64;->decode(Ljava/lang/String;I)[B
     move-result-object v6
@@ -160,8 +190,11 @@
     new-instance v7, Ljavax/crypto/CipherInputStream;
     invoke-direct {v7, v5, v6}, Ljavax/crypto/CipherInputStream;-><init>(Ljava/io/InputStream;Ljavax/crypto/Cipher;)V
     move-object v5, v7
+    iput-object v5, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mInput:Ljava/io/InputStream;
+    :plain_audio
     new-instance v6, Ljava/io/FileOutputStream;
     invoke-direct {v6, v4}, Ljava/io/FileOutputStream;-><init>(Ljava/io/File;)V
+    iput-object v6, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mOutput:Ljava/io/OutputStream;
     const/16 v7, 0x4000
     new-array v7, v7, [B
     const-wide/16 v8, 0x0
@@ -177,19 +210,21 @@
     int-to-long v10, v10
     add-long/2addr v8, v10
     if-lez v12, :cond_read
-    iget v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mDownloaded:I
-    add-int/2addr v13, v14
-    iput v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mDownloaded:I
-    mul-int/lit8 v13, v13, 0x64
-    div-int/2addr v13, v12
+    # Use float ratio to avoid 32-bit overflow on large FLAC files.
+    long-to-float v13, v8
+    int-to-float v14, v12
+    div-float/2addr v13, v14
+    const/high16 v14, 0x42c80000
+    mul-float/2addr v13, v14
+    float-to-int v13, v13
     iget v14, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
     sub-int v14, v13, v14
     const/4 v10, 0x2
     if-lt v14, v10, :cond_read
     iput v13, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mLastPercent:I
     const/4 v14, 0x0
-    const/4 v12, 0x0
-    invoke-direct {p0, v13, v14, v12}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
+    const/4 v10, 0x0
+    invoke-direct {p0, v13, v14, v10}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
     goto :cond_read
 
     :cond_finish
@@ -208,6 +243,8 @@
     iget-object v10, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mContext:Landroid/content/Context;
     iget-object v11, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mFileName:Ljava/lang/String;
     invoke-static {v10, v3, v11}, Lcom/ymliberty/app/TrackDownloadPublisher;->publish(Landroid/content/Context;Ljava/io/File;Ljava/lang/String;)Z
+    move-result v10
+    if-eqz v10, :cond_publish_failed
     :cond_skip_publish
 
     const/16 v10, 0x64
@@ -229,6 +266,12 @@
     invoke-direct {p0, v10}, Lcom/ymliberty/app/TrackDownloadRunnable;->log(Ljava/lang/String;)V
     return-void
 
+    :cond_publish_failed
+    new-instance v3, Ljava/io/IOException;
+    const-string v4, "Не удалось сохранить трек в папку Музыка. Повторите загрузку."
+    invoke-direct {v3, v4}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    throw v3
+
     :cond_no_dir
     new-instance v3, Ljava/io/IOException;
     const-string v4, "download directory unavailable"
@@ -246,6 +289,7 @@
 
     :catch_0
     move-exception v1
+    invoke-direct {p0}, Lcom/ymliberty/app/TrackDownloadRunnable;->cleanup()V
     invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
     move-result-object v2
     if-nez v2, :cond_error_log
@@ -255,5 +299,42 @@
     const/4 v4, 0x1
     invoke-direct {p0, v3, v4, v2}, Lcom/ymliberty/app/TrackDownloadRunnable;->notifyProgress(IZLjava/lang/String;)V
     invoke-direct {p0, v2}, Lcom/ymliberty/app/TrackDownloadRunnable;->log(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method private static closeQuietly(Ljava/io/Closeable;)V
+    .registers 2
+    if-eqz p0, :close_done
+    :try_start_close
+    invoke-interface {p0}, Ljava/io/Closeable;->close()V
+    :try_end_close
+    .catch Ljava/lang/Throwable; {:try_start_close .. :try_end_close} :close_error
+    goto :close_done
+    :close_error
+    move-exception v0
+    :close_done
+    return-void
+.end method
+
+.method private cleanup()V
+    .registers 3
+    iget-object v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mInput:Ljava/io/InputStream;
+    invoke-static {v0}, Lcom/ymliberty/app/TrackDownloadRunnable;->closeQuietly(Ljava/io/Closeable;)V
+    iget-object v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mOutput:Ljava/io/OutputStream;
+    invoke-static {v0}, Lcom/ymliberty/app/TrackDownloadRunnable;->closeQuietly(Ljava/io/Closeable;)V
+    :try_start_cleanup
+    iget-object v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mConnection:Ljava/net/HttpURLConnection;
+    if-eqz v0, :cleanup_file
+    invoke-virtual {v0}, Ljava/net/HttpURLConnection;->disconnect()V
+    :cleanup_file
+    iget-object v0, p0, Lcom/ymliberty/app/TrackDownloadRunnable;->mPartial:Ljava/io/File;
+    if-eqz v0, :cleanup_end
+    invoke-virtual {v0}, Ljava/io/File;->delete()Z
+    :try_end_cleanup
+    .catch Ljava/lang/Throwable; {:try_start_cleanup .. :try_end_cleanup} :cleanup_error
+    goto :cleanup_end
+    :cleanup_error
+    move-exception v0
+    :cleanup_end
     return-void
 .end method

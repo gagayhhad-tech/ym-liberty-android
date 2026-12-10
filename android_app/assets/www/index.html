@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#000000">
+  <meta name="theme-color" content="#08090c">
   <title>YM Liberty</title>
   
   <link rel="manifest" href="manifest.json">
@@ -25,82 +25,42 @@
     <main id="view-vibe" class="view active">
       <div id="vibe-ambient-wrap" class="vibe-ambient-wrap">
         <canvas id="vibe-ambient-canvas" class="vibe-ambient-canvas"></canvas>
+        <!-- Film grain: kills gradient banding in the aura, purely decorative -->
+        <div class="vibe-ambient-grain" aria-hidden="true"></div>
       </div>
 
-      <!-- Top Right Search Button (Spotify & Yandex Music style) -->
+      <!-- Home top line -->
       <div class="vibe-top-bar">
+        <span id="home-date" class="home-date">МУЗЫКА ДЛЯ ВАС</span>
         <button id="btn-vibe-search" class="top-search-btn" aria-label="Поиск" title="Поиск">
-          <i class="bi bi-search"></i>
+          <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#search"></use></svg>
         </button>
       </div>
       <div class="vibe-container">
-        <div class="vibe-animation">
-          <div class="blob blob1"></div>
-          <div class="blob blob2"></div>
-          <button id="btn-vibe-play" class="vibe-play-btn" aria-label="Воспроизведение">
-            <i class="bi bi-play-fill"></i>
-          </button>
-        </div>
-        <h1 class="vibe-title">Моя Волна</h1>
-        <p class="vibe-subtitle">Музыка, которая вам понравится</p>
+        <h1 id="home-greeting" class="home-greeting">Добрый вечер</h1>
 
-        <!-- Wave Mood Chips -->
-        <div class="vibe-mood-chips">
-          <button class="vibe-chip active" data-mood="all"><i class="bi bi-stars"></i> Всё подряд</button>
-          <button class="vibe-chip" data-mood="energy"><i class="bi bi-lightning-charge-fill"></i> Бодрое</button>
-          <button class="vibe-chip" data-mood="calm"><i class="bi bi-moon-stars-fill"></i> Спокойное</button>
-          <button class="vibe-chip" data-mood="happy"><i class="bi bi-emoji-smile-fill"></i> Радостное</button>
-          <button class="vibe-chip" data-mood="discover"><i class="bi bi-compass-fill"></i> Открытия</button>
-        </div>
+        <section class="mood-block" aria-labelledby="home-mood-title">
+          <div class="section-head"><h2 id="home-mood-title">Волна по настроению</h2><button id="btn-wave-settings" class="home-mood-tune-btn" type="button" aria-label="Настроить Мою Волну"><span id="vibe-current-mood">Всё подряд</span><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#settings"></use></svg></button></div>
+          <div class="vibe-mood-chips">
+            <button class="vibe-chip active" data-mood="all"><span class="mood-icon"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#mood-all"></use></svg></span><span>Всё подряд</span></button>
+            <button class="vibe-chip" data-mood="energy"><span class="mood-icon"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#mood-energy"></use></svg></span><span>Бодрое</span></button>
+            <button class="vibe-chip" data-mood="calm"><span class="mood-icon"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#mood-calm"></use></svg></span><span>Спокойное</span></button>
+            <button class="vibe-chip" data-mood="happy"><span class="mood-icon"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#mood-happy"></use></svg></span><span>Радостное</span></button>
+            <button class="vibe-chip" data-mood="discover"><span class="mood-icon"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#mood-discover"></use></svg></span><span>Открытия</span></button>
+          </div>
+        </section>
 
-        <!-- Wave Stats Panel (Оригинальная статистика) -->
-        <div class="vibe-stats-panel">
-          <div class="vibe-stat-card">
-            <div class="stat-icon-wrap"><i class="bi bi-music-note-beamed"></i></div>
-            <div class="stat-content">
-              <span class="stat-value" id="vibe-stat-tracks">0</span>
-              <span class="stat-label">Треков сегодня</span>
-            </div>
-          </div>
-          <div class="vibe-stat-card">
-            <div class="stat-icon-wrap"><i class="bi bi-clock-history"></i></div>
-            <div class="stat-content">
-              <span class="stat-value" id="vibe-stat-time">0 мин</span>
-              <span class="stat-label">В потоке</span>
-            </div>
-          </div>
-          <div class="vibe-stat-card">
-            <div class="stat-icon-wrap"><i class="bi bi-stars"></i></div>
-            <div class="stat-content">
-              <span class="stat-value" id="vibe-stat-mood">Всё подряд</span>
-              <span class="stat-label">Настроение</span>
-            </div>
-          </div>
-        </div>
+        <section id="wave-card" class="wave-card is-paused" aria-label="Моя Волна">
+          <img id="wave-card-art" class="wave-card-art" alt="" aria-hidden="true" hidden>
+          <span class="wave-card-orbit" aria-hidden="true"></span><span class="wave-card-glow" aria-hidden="true"></span>
+          <div class="wave-card-copy"><small>ВАША ПЕРСОНАЛЬНАЯ ВОЛНА</small><strong>Моя Волна</strong><span id="wave-card-caption">Всё подряд · музыка под ваш вкус</span></div>
+          <button id="btn-vibe-play" class="wave-card-play" aria-label="Запустить Мою Волну"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg></button>
+        </section>
 
-        <!-- Отдельные плашки для общей статистики чуть ниже -->
-        <div class="vibe-total-stats-row">
-          <div class="vibe-total-card">
-            <div class="stat-icon-wrap"><i class="bi bi-collection-play-fill"></i></div>
-            <div class="stat-content">
-              <span class="stat-value" id="vibe-stat-total-tracks">0</span>
-              <span class="stat-label">Треков всего</span>
-            </div>
-          </div>
-          <div class="vibe-total-card">
-            <div class="stat-icon-wrap"><i class="bi bi-hourglass-split"></i></div>
-            <div class="stat-content">
-              <span class="stat-value" id="vibe-stat-total-time">0 мин</span>
-              <span class="stat-label">Минут всего</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Account sync state: warns when the cloud copy of the stats is stale -->
-        <div id="vibe-sync-warning" class="vibe-sync-warning hidden">
-          <i class="bi bi-cloud-slash"></i>
-          <span>Статистика не синхронизируется с аккаунтом — данные сохраняются только на устройстве</span>
-        </div>
+        <section class="home-recent-section" aria-labelledby="home-recent-title">
+          <div class="section-head"><h2 id="home-recent-title">Недавно слушали</h2></div>
+          <div id="home-recent-tracks" class="home-recent-grid"></div>
+        </section>
 
         <!-- Personalized New Releases (Новинки и премьеры) -->
         <div id="vibe-new-releases" class="vibe-new-releases">
@@ -110,7 +70,7 @@
               <span class="releases-subtitle">Свежие треки по вашей коллекции</span>
             </div>
             <button id="btn-refresh-releases" class="releases-refresh-btn" aria-label="Обновить новинки" title="Обновить новинки">
-              <i class="bi bi-arrow-clockwise"></i>
+              <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#refresh"></use></svg>
             </button>
           </div>
           <div id="vibe-releases-track-list" class="releases-carousel">
@@ -124,70 +84,85 @@
     <main id="view-search" class="view">
       <header class="top-header search-header-row">
         <button id="btn-close-search" class="icon-btn search-back-btn" aria-label="Назад" title="Назад">
-          <i class="bi bi-arrow-left"></i>
+          <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg>
         </button>
         <h1>Поиск</h1>
       </header>
-      <div class="search-container" style="padding: 0 20px;">
-        <div class="search-input-wrapper" style="position:relative;">
-          <i class="bi bi-search" style="position:absolute; left:15px; top:12px; color:var(--text-secondary);"></i>
-          <input type="text" id="search-input" class="search-input" placeholder="Трек, артист, подкаст" style="width:100%; padding:12px 12px 12px 40px; border-radius:12px; border:none; background:rgba(255,255,255,0.1); color:#fff; outline:none; font-size:16px;">
+      <div class="search-container search-page-content">
+        <div class="search-input-wrapper search-field-shell">
+          <svg class="ui-glyph search-field-glyph" aria-hidden="true"><use href="ui-icons.svg#search"></use></svg>
+          <input type="text" id="search-input" class="search-input" placeholder="Трек, артист, альбом" aria-label="Поиск музыки" autocomplete="off" enterkeyhint="search">
+          <button id="btn-clear-search" class="search-clear-btn" type="button" aria-label="Очистить поиск" hidden><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#close"></use></svg></button>
         </div>
-        <div id="search-results" class="tracks-list" style="margin-top: 20px; padding-bottom: 100px;"></div>
+        <div id="search-discovery" class="search-discovery">
+          <section id="search-popular-section" class="search-popular-section" hidden>
+            <div class="search-section-heading"><h2>Подобрано для вас</h2></div>
+            <div id="search-popular-list" class="search-popular-list"></div>
+          </section>
+          <div id="search-recent-heading" class="search-section-heading search-recent-heading" hidden><h2>Недавние запросы</h2><button id="btn-clear-search-history" class="search-history-clear" type="button" hidden>Очистить</button></div>
+          <div id="search-recent-list" class="search-recent-list"></div>
+        </div>
+        <div id="search-status" class="search-status" hidden></div>
+        <div id="search-results" class="tracks-list search-results" aria-live="polite"></div>
       </div>
     </main>
 
     <!-- View: Library (Коллекция) -->
     <main id="view-library" class="view">
-      <header class="top-header" style="flex-direction: column; align-items: stretch; gap: 10px;">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
+      <header class="top-header library-header">
+        <div class="library-title-row">
           <h1>Коллекция</h1>
           <button id="btn-library-search" class="top-search-btn" aria-label="Поиск" title="Поиск">
-            <i class="bi bi-search"></i>
+            <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#search"></use></svg>
           </button>
         </div>
-        <div class="header-actions" style="margin-top: 5px;">
-          <input type="text" id="library-search-input" placeholder="Поиск в коллекции" style="width:100%; box-sizing: border-box; padding: 8px 12px; border-radius: 8px; border: none; background: rgba(255,255,255,0.1); color: #fff; outline: none;">
+        <div class="header-actions library-search-wrap">
+          <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#search"></use></svg>
+          <input type="text" id="library-search-input" placeholder="Поиск в коллекции" aria-label="Поиск в коллекции">
         </div>
-        <div class="segmented-control" style="display: flex; background: rgba(255,255,255,0.1); border-radius: 8px; padding: 4px;">
-          <button id="seg-tracks" class="segment active" style="flex: 1; border: none; background: rgba(255,255,255,0.2); color: #fff; padding: 8px; border-radius: 6px; font-weight: 600;">Треки</button>
-          <button id="seg-playlists" class="segment" style="flex: 1; border: none; background: transparent; color: #aaa; padding: 8px; border-radius: 6px; font-weight: 600;">Плейлисты</button>
+        <div class="segmented-control library-segments" role="tablist" aria-label="Разделы коллекции">
+          <button id="seg-tracks" class="segment active" role="tab" aria-selected="true">Треки</button>
+          <button id="seg-playlists" class="segment" role="tab" aria-selected="false">Плейлисты</button>
+          <button id="seg-downloads" class="segment" role="tab" aria-selected="false">Загрузки</button>
         </div>
       </header>
       <div class="library-content">
-        <!-- Tracks View -->
-        <div id="library-tracks-view">
-          <div class="playlist-header">
-          <div class="playlist-cover">
-            <i class="bi bi-heart-fill"></i>
+        <div id="library-tracks-view" role="tabpanel" aria-labelledby="seg-tracks">
+          <div class="library-track-toolbar">
+            <span id="likes-count" class="library-track-count">0 треков</span>
+            <div class="library-toolbar-actions">
+              <button id="btn-download-all" class="download-all-btn" aria-label="Скачать все треки" title="Скачать все треки">
+                <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#download"></use></svg>
+                <span>Скачать все</span>
+              </button>
+              <button id="btn-play-all" class="play-all-btn" aria-label="Слушать все треки" title="Слушать все треки">
+                <svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg>
+              </button>
+            </div>
           </div>
-          <div class="playlist-info">
-            <h2>Мне нравится</h2>
-            <p id="likes-count">0 треков</p>
-          </div>
-          <button id="btn-download-all" class="download-all-btn" aria-label="Скачать все треки" title="Скачать все треки">
-            <i class="bi bi-download"></i>
-          </button>
-          <button id="btn-play-all" class="play-all-btn">
-            <i class="bi bi-play-fill"></i>
-          </button>
-        </div>
-        
-        <div id="tracks-list" class="tracks-list">
-          <!-- Tracks will be injected here -->
-          <div class="empty-state">
-            <i class="bi bi-music-note-beamed"></i>
-            <p>Нет любимых треков</p>
+          <div id="tracks-list" class="tracks-list">
+            <div class="empty-state"><i class="bi bi-music-note-beamed"></i><p>Коллекция пуста</p></div>
           </div>
         </div>
+        <div id="library-playlists-view" role="tabpanel" aria-labelledby="seg-playlists" hidden>
+          <div class="library-subsection-toolbar">
+            <span class="library-subsection-title">Плейлисты</span>
+            <button id="btn-create-playlist" class="library-create-playlist-btn" aria-label="Создать плейлист" title="Создать плейлист">
+              <svg class="ui-glyph" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <span>Создать</span>
+            </button>
+          </div>
+          <div id="playlists-list" class="tracks-list"></div>
+        </div>
+        <div id="library-downloads-view" role="tabpanel" aria-labelledby="seg-downloads" hidden>
+          <div class="library-subsection-toolbar">
+            <span class="library-subsection-title">Загрузки</span>
+            <span id="downloaded-tracks-count" class="library-muted-count"></span>
+          </div>
+          <div id="downloaded-tracks-list" class="tracks-list"></div>
+        </div>
       </div>
-      
-      <!-- Playlists View -->
-      <div id="library-playlists-view" style="display: none;">
-        <div id="playlists-list" class="tracks-list" style="padding-top: 15px;"></div>
-      </div>
-    </div>
-  </main>
+    </main>
 
     <!-- View: Settings (Настройки) -->
     <main id="view-settings" class="view">
@@ -208,7 +183,7 @@
         </div>
 
         <div class="settings-section">
-          <h3>Кастомизация</h3>
+          <h3><svg class="settings-section-icon" aria-hidden="true"><use href="ui-icons.svg#palette"></use></svg><span>Внешний вид</span></h3>
           <div class="setting-item">
             <span>Динамический фон</span>
             <label class="switch">
@@ -220,7 +195,7 @@
             <span>Цвет акцента</span>
             <div class="color-picker">
               <button class="color-btn active" style="background: #ffffff;" data-color="#ffffff"></button>
-              <button class="color-btn" style="background: #fed42b;" data-color="#fed42b"></button>
+              <button class="color-btn" style="background: #aeb8ff;" data-color="#aeb8ff"></button>
               <button class="color-btn" style="background: #1db954;" data-color="#1db954"></button>
               <button class="color-btn" style="background: #ff2d55;" data-color="#ff2d55"></button>
             </div>
@@ -228,7 +203,7 @@
         </div>
 
         <div class="settings-section">
-          <h3>Звук и качество</h3>
+          <h3><svg class="settings-section-icon" aria-hidden="true"><use href="ui-icons.svg#equalizer"></use></svg><span>Звук и качество</span></h3>
           <div class="setting-item" style="flex-direction: column; align-items: stretch; gap: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <span>Качество аудио</span>
@@ -363,9 +338,9 @@
             <div id="crossfade-duration-wrap" style="display: none; flex-direction: column; gap: 6px; transition: opacity 0.2s ease;">
               <div style="display: flex; justify-content: space-between; font-size: 13px;">
                 <span style="color: var(--text-secondary);">Длительность:</span>
-                <span id="crossfade-val" style="font-weight: 600; color: var(--accent-color, #ffd700);">5 сек</span>
+                <span id="crossfade-val" style="font-weight: 600; color: var(--accent-color, #f4f6fb);">5 сек</span>
               </div>
-              <input type="range" id="crossfade-slider" min="1" max="12" step="1" value="5" class="crossfade-slider-input" style="width: 100%; accent-color: var(--accent-color, #ffd700); cursor: pointer;">
+              <input type="range" id="crossfade-slider" min="1" max="12" step="1" value="5" class="crossfade-slider-input" style="width: 100%; accent-color: var(--accent-color, #f4f6fb); cursor: pointer;">
               <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-secondary);">
                 <span>1 сек</span>
                 <span>6 сек</span>
@@ -373,11 +348,19 @@
               </div>
             </div>
           </div>
+
+          <button type="button" id="btn-system-audio-effects" class="settings-action-row" style="margin-top: 10px;">
+            <div>
+              <strong>Системные звуковые эффекты</strong>
+              <span>Панель звука и эквалайзер Android</span>
+            </div>
+            <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#chevron"></use></svg>
+          </button>
         </div>
 
         <!-- View: Settings - About App Section -->
         <div class="settings-section about-section">
-          <h3>О приложении</h3>
+          <h3><svg class="settings-section-icon" aria-hidden="true"><use href="ui-icons.svg#info"></use></svg><span>О приложении</span></h3>
           <div class="setting-item about-app-item">
             <div class="about-app-info">
               <div class="about-app-logo">
@@ -385,118 +368,120 @@
               </div>
               <div class="about-app-text">
                 <div class="about-app-name">YM Liberty</div>
-                <div id="app-version-label" class="about-app-version">v1.0.15 (сборка 16)</div>
+                <div id="app-version-label" class="about-app-version">v2.0 (сборка 53)</div>
+                <div class="about-app-version"><a href="https://github.com/Hazzz895/FckCensorData" target="_blank" rel="noopener">Каталог FckCensorData</a> · <a href="https://github.com/Hazzz895/FckCensor/blob/main/LICENSE" target="_blank" rel="noopener">FckCensor · MIT</a></div>
               </div>
             </div>
-            <button id="btn-check-update" class="btn-check-update" aria-label="Проверить обновления">
-              <i class="bi bi-arrow-repeat"></i>
-              <span>Обновить</span>
-            </button>
           </div>
         </div>
 
       </div>
     </main>
 
+    <div id="create-playlist-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="create-playlist-title">
+      <form id="create-playlist-form" class="playlist-create-dialog">
+        <h2 id="create-playlist-title">Новый плейлист</h2>
+        <p>Добавь название — плейлист появится в коллекции.</p>
+        <input id="create-playlist-name" class="form-input" type="text" maxlength="80" placeholder="Название плейлиста" required>
+        <div class="playlist-create-actions">
+          <button type="button" id="cancel-create-playlist" class="btn-secondary">Отмена</button>
+          <button type="submit" id="confirm-create-playlist" class="btn-primary">Создать</button>
+        </div>
+      </form>
+    </div>
+
     <!-- Mini Player -->
     <div id="mini-player" class="mini-player hidden">
       <div class="mini-progress-bar" id="mini-progress"></div>
       <div class="mini-player-content">
-        <img id="mini-cover" src="favicon.png" alt="Cover" class="mini-cover">
+        <img id="mini-cover" src="cover-placeholder.svg" alt="Cover" class="mini-cover">
         <div class="mini-info">
           <div id="mini-title" class="mini-title">Track Title</div>
           <div id="mini-artist" class="mini-artist">Artist</div>
         </div>
         <div class="mini-controls">
-          <button id="mini-btn-play" class="icon-btn"><i class="bi bi-play-fill"></i></button>
-          <button id="mini-btn-next" class="icon-btn"><i class="bi bi-skip-forward-fill"></i></button>
+          <button id="mini-btn-play" class="icon-btn" aria-label="Продолжить"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg></button>
+          <button id="mini-btn-next" class="icon-btn" aria-label="Следующий трек"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#next"></use></svg></button>
         </div>
       </div>
     </div>
 
-    <!-- Artist Modal -->
-    <main id="view-artist" class="view">
-      <div style="position: sticky; top: 0; z-index: 10; display: flex; padding: 50px 15px 15px;">
-        <button class="icon-btn" id="btn-close-artist" style="background: rgba(0,0,0,0.5); border-radius: 50%;"><i class="bi bi-arrow-left"></i></button>
+    <!-- Artist page -->
+    <main id="view-artist" class="view detail-view artist-view">
+      <div class="detail-topbar artist-topbar">
+        <button class="icon-btn detail-back" id="btn-close-artist" aria-label="Назад"><svg class="detail-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg></button>
       </div>
-      
-      <div id="artist-header-bg" style="height: 350px; background-size: cover; background-position: center; margin-top: -60px; position: relative;">
-        <div style="position: absolute; bottom: 0; left: 0; width: 100%; padding: 20px; background: linear-gradient(transparent, var(--bg-color));">
-          <h1 id="artist-page-name" style="font-size: 36px; margin: 0; font-weight: 800;">Artist</h1>
+      <div id="artist-header-bg" class="artist-hero">
+        <div class="artist-hero-shade"></div>
+        <div id="artist-photo-controls" class="artist-photo-controls" hidden>
+          <button type="button" aria-label="Предыдущее фото" data-photo="-1"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg></button>
+          <span aria-live="polite"></span>
+          <button type="button" aria-label="Следующее фото" data-photo="1"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#chevron"></use></svg></button>
         </div>
+        <div class="artist-hero-copy"><span class="detail-eyebrow">ИСПОЛНИТЕЛЬ</span><h1 id="artist-page-name">Исполнитель</h1></div>
       </div>
-      
-      <div style="padding: 20px;">
-        <h2 style="font-size: 20px; margin: 0 0 15px 0;">Альбомы</h2>
-        <div id="artist-albums-list" style="display: flex; overflow-x: auto; gap: 15px; padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,0.1); scrollbar-width: none;"></div>
-        
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-          <h2 style="font-size: 20px; margin: 0;">Популярные треки</h2>
-          <button class="play-circle-btn" id="btn-artist-play" style="width: 50px; height: 50px;"><i class="bi bi-play-fill" style="font-size: 24px;"></i></button>
+      <section class="detail-content artist-content">
+        <div class="detail-section-heading"><div><span class="detail-eyebrow">ДИСКОГРАФИЯ</span><h2>Альбомы</h2></div></div>
+        <div id="artist-albums-list" class="artist-albums-list" data-horizontal-scroll></div>
+        <div class="detail-section-heading artist-track-heading"><div><span class="detail-eyebrow">ПОПУЛЯРНОЕ</span><h2>Треки</h2></div>
+          <div class="artist-track-actions"><button class="detail-text-button" id="btn-artist-all-tracks">Все треки</button>
+            <button class="play-circle-btn detail-play-button" id="btn-artist-play" aria-label="Слушать треки"><svg class="detail-play-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg></button>
+          </div>
         </div>
-        <div id="artist-tracks-list" class="tracks-list" style="padding-bottom: 150px;"></div>
-      </div>
+        <div id="artist-tracks-list" class="tracks-list detail-tracks-list"></div>
+      </section>
+    </main>
+    <!-- Artist tracks page -->
+    <main id="view-artist-tracks" class="view detail-view collection-detail-view artist-tracks-view">
+      <div class="detail-topbar"><button class="icon-btn detail-back" id="btn-close-artist-tracks" aria-label="Назад к артисту"><svg class="detail-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg></button><span id="artist-tracks-header-title" class="detail-topbar-title">Все треки</span><span class="detail-topbar-spacer"></span></div>
+      <section class="collection-hero artist-tracks-hero">
+        <div id="artist-tracks-cover-backdrop" class="collection-hero-backdrop" aria-hidden="true"></div>
+        <img id="artist-tracks-page-cover" src="cover-placeholder.svg" class="collection-hero-cover" alt="Обложка артиста">
+        <div class="collection-hero-info"><span class="detail-eyebrow">АРТИСТ</span><h1 id="artist-tracks-page-name">Исполнитель</h1><div id="artist-tracks-page-meta" class="collection-hero-meta">Все треки</div></div>
+      </section>
+      <section class="detail-content collection-track-content">
+        <div id="artist-all-tracks-list" class="tracks-list detail-tracks-list"></div>
+        <button id="btn-artist-tracks-more" class="artist-tracks-more" hidden>Показать ещё</button>
+      </section>
     </main>
     <!-- View: Album (Отдельная страница альбома) -->
-    <main id="view-album" class="view">
-      <div style="position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; padding: 45px 15px 15px; background: linear-gradient(to bottom, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 100%);">
-        <button class="icon-btn" id="btn-close-album" style="background: rgba(255,255,255,0.1); border-radius: 50%; width: 40px; height: 40px;"><i class="bi bi-arrow-left"></i></button>
-        <span id="album-header-title" style="font-size: 15px; font-weight: 700; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity 0.2s;">Альбом</span>
-        <div style="width: 40px;"></div>
-      </div>
-
-      <div style="padding: 16px 20px 24px; display: flex; flex-direction: column; align-items: center; text-align: center;">
-        <img id="album-page-cover" src="favicon.png" style="width: 190px; height: 190px; border-radius: 16px; object-fit: cover; box-shadow: 0 16px 36px rgba(0,0,0,0.6); margin-bottom: 18px;">
-        <h1 id="album-page-name" style="font-size: 24px; margin: 0 0 6px 0; font-weight: 800; line-height: 1.25;">Название альбома</h1>
-        <div id="album-page-artist" style="font-size: 15px; color: var(--accent-color, #fc3f1d); font-weight: 600; cursor: pointer; margin-bottom: 6px;">Исполнитель</div>
-        <div id="album-page-meta" style="font-size: 13px; color: var(--text-secondary); margin-bottom: 18px;">2024 • Альбом</div>
-        <div style="display: flex; gap: 12px; align-items: center;">
-          <button class="play-circle-btn" id="btn-album-play" style="width: 54px; height: 54px; border-radius: 50%;">
-            <i class="bi bi-play-fill" style="font-size: 26px; margin-left: 2px;"></i>
-          </button>
-        </div>
-      </div>
-
-      <div style="padding: 0 20px 140px;">
-        <div id="album-tracks-list" class="tracks-list"></div>
-      </div>
+    <main id="view-album" class="view detail-view collection-detail-view">
+      <div class="detail-topbar album-topbar"><button class="icon-btn detail-back" id="btn-close-album" aria-label="Назад"><svg class="detail-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg></button><span id="album-header-title" class="detail-topbar-title">Альбом</span><span class="detail-topbar-spacer"></span></div>
+      <section class="collection-hero album-hero">
+        <div id="album-cover-backdrop" class="collection-hero-backdrop" aria-hidden="true"></div>
+        <img id="album-page-cover" src="cover-placeholder.svg" class="collection-hero-cover" alt="Обложка альбома">
+        <div class="collection-hero-info"><span class="detail-eyebrow">АЛЬБОМ</span><h1 id="album-page-name">Название альбома</h1><button id="album-page-artist" class="collection-hero-artist">Исполнитель</button><div id="album-page-meta" class="collection-hero-meta">Альбом</div></div>
+      </section>
+      <section class="detail-content collection-track-content">
+        <div id="album-tracks-list" class="tracks-list detail-tracks-list"></div>
+      </section>
     </main>
 
     <!-- View: Playlist (Отдельная страница плейлиста) -->
-    <main id="view-playlist" class="view">
-      <div style="position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; padding: 45px 15px 15px; background: linear-gradient(to bottom, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 100%);">
-        <button class="icon-btn" id="btn-close-playlist" style="background: rgba(255,255,255,0.1); border-radius: 50%; width: 40px; height: 40px;"><i class="bi bi-arrow-left"></i></button>
-        <span id="playlist-header-title" style="font-size: 15px; font-weight: 700; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity 0.2s;">Плейлист</span>
-        <div style="width: 40px;"></div>
-      </div>
-
-      <div style="padding: 16px 20px 24px; display: flex; flex-direction: column; align-items: center; text-align: center;">
-        <img id="playlist-page-cover" src="favicon.png" style="width: 190px; height: 190px; border-radius: 16px; object-fit: cover; box-shadow: 0 16px 36px rgba(0,0,0,0.6); margin-bottom: 18px;">
-        <h1 id="playlist-page-name" style="font-size: 24px; margin: 0 0 8px 0; font-weight: 800;">Playlist</h1>
-        <div style="display: flex; gap: 12px; align-items: center; margin-top: 10px;">
-          <button class="play-circle-btn" id="btn-playlist-play" style="width: 54px; height: 54px; border-radius: 50%;">
-            <i class="bi bi-play-fill" style="font-size: 26px; margin-left: 2px;"></i>
-          </button>
-        </div>
-      </div>
-
-      <div style="padding: 0 20px 140px;">
-        <div id="playlist-tracks-list" class="tracks-list"></div>
-      </div>
+    <main id="view-playlist" class="view detail-view collection-detail-view">
+      <div class="detail-topbar"><button class="icon-btn detail-back" id="btn-close-playlist" aria-label="Назад"><svg class="detail-glyph" aria-hidden="true"><use href="ui-icons.svg#back"></use></svg></button><span id="playlist-header-title" class="detail-topbar-title">Плейлист</span><details id="playlist-queue-menu"><summary class="icon-btn" aria-label="Действия с плейлистом"><svg class="detail-glyph" aria-hidden="true"><use href="ui-icons.svg#more"></use></svg></summary><div><button type="button" data-playlist-queue="next">Играть следующим</button><button type="button" data-playlist-queue="end">Добавить в очередь</button></div></details></div>
+      <section class="collection-hero playlist-hero">
+        <img id="playlist-page-cover" src="cover-placeholder.svg" class="collection-hero-cover" alt="Обложка плейлиста">
+        <div class="collection-hero-info"><span class="detail-eyebrow">ПЛЕЙЛИСТ</span><h1 id="playlist-page-name">Плейлист</h1><div class="collection-hero-meta">Ваша музыка</div></div>
+      </section>
+      <section class="detail-content collection-track-content">
+        <div class="detail-section-heading collection-track-heading"><div><span class="detail-eyebrow">ПОДБОРКА</span><h2>Композиции</h2></div><button class="play-circle-btn detail-play-button" id="btn-playlist-play" aria-label="Слушать плейлист"><svg class="detail-play-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg></button></div>
+        <div id="playlist-tracks-list" class="tracks-list detail-tracks-list"></div>
+      </section>
     </main>
 
     <!-- Bottom Navigation -->
     <nav id="bottom-nav" class="bottom-nav">
       <button class="nav-btn active" data-target="view-vibe">
-        <i class="bi bi-broadcast"></i>
-        <span>Волна</span>
+        <svg class="ui-glyph nav-glyph" aria-hidden="true"><use href="ui-icons.svg#home"></use></svg>
+        <span>Главная</span>
       </button>
       <button class="nav-btn" data-target="view-library">
-        <i class="bi bi-music-note-list"></i>
+        <svg class="ui-glyph nav-glyph" aria-hidden="true"><use href="ui-icons.svg#library"></use></svg>
         <span>Коллекция</span>
       </button>
       <button class="nav-btn" data-target="view-settings">
-        <i class="bi bi-gear-fill"></i>
+        <svg class="ui-glyph nav-glyph" aria-hidden="true"><use href="ui-icons.svg#settings"></use></svg>
         <span>Настройки</span>
       </button>
     </nav>
@@ -504,41 +489,41 @@
   </div>
 
   <!-- Full Screen Player Modal -->
-  <div id="full-player" class="full-player">
+  <div id="full-player" class="full-player player-view">
     <!-- Dynamic Ambient Cover Backdrop -->
     <div id="full-player-bg" class="full-player-bg"></div>
+    <canvas id="player-ambient-canvas" class="player-ambient-canvas" aria-hidden="true"></canvas>
     <div id="full-player-gradient" class="full-player-gradient"></div>
 
-    <div class="full-player-header">
-      <button id="btn-close-player" class="icon-btn"><i class="bi bi-chevron-down"></i></button>
+    <div class="full-player-header player-top">
+      <button id="btn-close-player" class="icon-btn" aria-label="Свернуть плеер"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#down"></use></svg></button>
       <div class="full-player-context">
         <span class="context-subtitle" id="full-context-type">ИГРАЕТ ИЗ ВОЛНЫ</span>
         <span class="context-title" id="full-context-title">Моя Волна</span>
       </div>
       <div class="full-player-header-actions">
-        <button id="btn-lyrics" class="icon-btn hidden" aria-label="Текст песни"><i class="bi bi-card-text"></i></button>
-        <button id="btn-track-menu" class="icon-btn"><i class="bi bi-three-dots"></i></button>
+        <button id="btn-track-menu" class="icon-btn" aria-label="Действия с треком"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#more"></use></svg></button>
       </div>
     </div>
 
-    <div class="full-cover-container">
-      <img id="full-cover" src="favicon.png" alt="Cover" class="full-cover">
+    <div class="full-cover-container player-art-frame">
+      <img id="full-cover" src="cover-placeholder.svg" alt="Cover" class="full-cover player-art">
       <div id="full-lyrics" class="full-lyrics hidden">
         <div id="full-lyrics-lines" class="full-lyrics-lines"></div>
       </div>
     </div>
     
-    <div class="full-info">
-      <div class="full-title-row">
+    <div class="full-info track-meta">
+      <div class="full-title-row track-title-row">
         <div>
           <h2 id="full-title">Track Title</h2>
           <p id="full-artist">Artist</p>
         </div>
-        <button id="btn-like" class="icon-btn like-btn"><i class="bi bi-heart"></i></button>
+        <button id="btn-like" class="icon-btn like-btn" aria-label="Добавить в коллекцию"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#heart"></use></svg></button>
       </div>
     </div>
 
-    <div class="progress-container">
+    <div class="progress-container player-progress">
       <input type="range" id="progress-slider" value="0" min="0" max="100" step="0.1">
       <div class="time-row">
         <span id="time-current">0:00</span>
@@ -546,12 +531,41 @@
       </div>
     </div>
 
-    <div class="full-controls">
-      <button class="icon-btn secondary" id="btn-full-shuffle"><i class="bi bi-shuffle"></i></button>
-      <button class="icon-btn" id="btn-full-prev"><i class="bi bi-skip-backward-fill"></i></button>
-      <button id="btn-full-play" class="play-circle-btn"><i class="bi bi-play-fill"></i></button>
-      <button class="icon-btn" id="btn-full-next"><i class="bi bi-skip-forward-fill"></i></button>
-      <button class="icon-btn secondary" id="btn-full-repeat"><i class="bi bi-repeat"></i></button>
+    <div class="full-controls controls">
+      <button class="icon-btn secondary" id="btn-full-shuffle" aria-label="Перемешать"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#shuffle"></use></svg></button>
+      <button class="icon-btn" id="btn-full-prev" aria-label="Предыдущий трек"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#previous"></use></svg></button>
+      <button id="btn-full-play" class="play-circle-btn" aria-label="Воспроизвести"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#play"></use></svg></button>
+      <button class="icon-btn" id="btn-full-next" aria-label="Следующий трек"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#next"></use></svg></button>
+      <button class="icon-btn secondary" id="btn-full-repeat" aria-label="Повтор"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#repeat"></use></svg></button>
+    </div>
+    <div class="full-player-subnav player-bottom">
+      <button id="btn-lyrics" class="player-subnav-btn hidden" aria-label="Текст песни"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#lyrics"></use></svg><span>Текст</span></button>
+      <button id="btn-queue" class="player-subnav-btn" aria-label="Очередь воспроизведения"><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#queue"></use></svg><span>Очередь</span></button>
+    </div>
+    <section id="queue-panel" class="queue-panel hidden" aria-label="Очередь воспроизведения">
+      <header class="queue-panel-header">
+        <button id="btn-close-queue" class="icon-btn" aria-label="Вернуться к плееру"><svg class="player-glyph"><use href="player-icons.svg#down"></use></svg></button>
+        <h2><svg class="player-glyph" aria-hidden="true"><use href="player-icons.svg#queue"></use></svg><span>Очередь</span></h2>
+        <span id="queue-count" class="queue-count"></span>
+      </header>
+      <div class="queue-context-card"><img id="queue-context-cover" src="cover-placeholder.svg" alt=""><div><small>Играет из</small><strong id="queue-context-label">Следующее воспроизведение</strong></div></div>
+      <div id="queue-now-playing"></div><h3 class="queue-section-title">Далее</h3><div id="queue-items" class="queue-items"></div>
+    </section>
+  </div>
+
+  <!-- Wave Settings Sheet -->
+  <div id="wave-settings-sheet" class="sheet-layer" hidden role="dialog" aria-modal="true" aria-labelledby="wave-settings-title">
+    <button type="button" id="wave-settings-backdrop" class="sheet-backdrop" aria-label="Закрыть"></button>
+    <div class="action-sheet wave-settings-dialog">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="wave-settings-head">
+        <h2 id="wave-settings-title">Настройка Моей Волны</h2>
+        <button type="button" id="btn-wave-settings-reset" class="wave-settings-reset">Сбросить</button>
+      </div>
+      <div id="wave-settings-body" class="wave-settings-body"></div>
+      <div class="wave-settings-foot">
+        <button type="button" id="btn-wave-settings-apply" class="btn-primary wave-settings-apply">Применить</button>
+      </div>
     </div>
   </div>
 
@@ -574,13 +588,13 @@
 
         <!-- Device code waiting state (hidden initially) -->
         <div id="device-auth-status" style="display: none; margin-top: 20px; padding: 16px; background: rgba(255,255,255,0.06); border-radius: 12px; border: 1px solid rgba(255,255,255,0.12);">
-          <div id="device-user-code" style="font-size: 28px; font-weight: 900; letter-spacing: 5px; color: #fed42b; margin-bottom: 6px; font-family: monospace; text-shadow: 0 0 10px rgba(254,212,43,0.3); cursor: pointer;" title="Нажмите, чтобы скопировать">--------</div>
+          <div id="device-user-code" style="font-size: 28px; font-weight: 900; letter-spacing: 5px; color: #ffffff; margin-bottom: 6px; font-family: monospace; text-shadow: 0 0 10px rgba(255,255,255,0.3); cursor: pointer;" title="Нажмите, чтобы скопировать">--------</div>
           <div id="code-copied-toast" style="font-size: 12px; color: #00ff88; margin-bottom: 12px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 5px;"><i class="bi bi-clipboard-check-fill"></i> Скопировано в буфер обмена!</div>
           <a id="device-auth-link" href="#" target="_blank" class="btn-primary" style="display: inline-block; padding: 11px 22px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px; background: #fff; color: #000; box-shadow: 0 4px 12px rgba(255,255,255,0.2);">
             Открыть ya.ru/device <i class="bi bi-box-arrow-up-right" style="font-size: 12px; margin-left: 5px;"></i>
           </a>
           <div style="display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 14px; color: #aaa; font-size: 13px;">
-            <div style="width: 14px; height: 14px; border: 2px solid #fed42b; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
+            <div style="width: 14px; height: 14px; border: 2px solid #ffffff; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;"></div>
             <span>Ожидаем подтверждения в Яндексе...</span>
           </div>
         </div>
@@ -607,77 +621,48 @@
     </div>
   </div>
 
-  <!-- Update Modal -->
-  <div id="update-modal" class="modal-overlay hidden">
-    <div class="modal-content update-modal-card">
-      <div class="modal-header">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <div class="update-icon-badge"><i class="bi bi-arrow-up-circle-fill"></i></div>
-          <div>
-            <h2 style="font-size: 18px; font-weight: bold; margin: 0;">Обновление YM Liberty</h2>
-            <span id="update-version-tag" class="update-version-tag">v1.0.14</span>
+    <!-- Track actions sheet, matching the reference layout. -->
+    <div id="action-sheet" class="sheet-layer" aria-hidden="true">
+      <button id="action-sheet-bg" class="sheet-backdrop" aria-label="Закрыть меню"></button>
+      <section id="action-sheet-content" class="action-sheet" aria-label="Действия с треком">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-track">
+          <img id="as-cover" class="sheet-cover" src="cover-placeholder.svg" alt="">
+          <div class="sheet-track-meta">
+            <strong id="as-title">Название</strong>
+            <span id="as-artist">Артист</span>
           </div>
-        </div>
-        <button id="btn-close-update-x" class="icon-btn" style="color: var(--text-secondary);"><i class="bi bi-x-lg"></i></button>
-      </div>
-
-      <div class="modal-body" style="padding-top: 10px;">
-        <div class="update-changelog-title">Что нового:</div>
-        <div id="update-changelog-box" class="update-changelog-box">
-          <ul id="update-changelog-list"></ul>
-        </div>
-
-        <!-- Progress bar (shown while downloading) -->
-        <div id="update-progress-container" class="update-progress-container" style="display: none;">
-          <div class="update-progress-bar">
-            <div id="update-progress-fill" class="update-progress-fill"></div>
-          </div>
-          <div class="update-progress-info">
-            <span id="update-progress-label">Загрузка обновления...</span>
-            <span id="update-progress-pct">0%</span>
-          </div>
-        </div>
-
-        <p id="update-status-msg" class="status-text" style="margin-top: 8px; font-size: 13px; min-height: 18px;"></p>
-
-        <div class="update-actions">
-          <button id="btn-update-later" class="btn-secondary">Позже</button>
-          <button id="btn-update-install" class="btn-primary" style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-            <i class="bi bi-download"></i> <span>Обновить</span>
+          <button id="as-btn-cancel" class="sheet-close" aria-label="Закрыть меню">
+            <svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#close"></use></svg>
           </button>
+        </header>
+        <div id="as-actions" class="sheet-actions">
+          <button class="as-btn" id="as-btn-track-vibe"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#broadcast"></use></svg><span>Моя Волна по треку</span></button>
+          <button class="as-btn" id="as-btn-like"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#heart"></use></svg><span id="as-like-text">Добавить в коллекцию</span></button>
+          <button class="as-btn" id="as-btn-play-next"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#next"></use></svg><span>Играть следующим</span></button>
+          <button class="as-btn" id="as-btn-queue-add"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#queue"></use></svg><span>Добавить в очередь</span></button>
+          <button class="as-btn" id="as-btn-playlist"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#playlist"></use></svg><span>Добавить в плейлист</span></button>
+          <button class="as-btn" id="as-btn-download"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#download"></use></svg><span id="as-download-text">Скачать трек</span></button>
+          <button class="as-btn" id="as-btn-download-cache"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#drive"></use></svg><span>Скачать в кэш приложения</span></button>
+          <button class="as-btn" id="as-btn-share"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#share"></use></svg><span>Скопировать ссылку</span></button>
+          <button class="as-btn" id="as-btn-artist"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#person"></use></svg><span>Перейти к артисту</span></button>
+          <button class="as-btn" id="as-btn-album" hidden><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#album"></use></svg><span>Перейти к альбому</span></button>
+          <button class="as-btn report-action" id="as-btn-report"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#shield"></use></svg><span id="as-report-text">Сообщить о цензуре</span></button>
         </div>
-        <div style="margin-top: 14px; text-align: center;">
-          <a id="link-direct-download" href="https://ym-liberty-bot.vercel.app/YMLiberty.apk" target="_blank" style="color: var(--accent-color, #ffd700); font-size: 13px; text-decoration: underline; font-weight: 500;">
-            <i class="bi bi-box-arrow-up-right"></i> Скачать APK напрямую через браузер
-          </a>
-        </div>
-      </div>
+      </section>
     </div>
-  </div>
 
-    <!-- Action Sheet Modal (Three Dots) -->
-    <div id="action-sheet" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1000; display: none;">
-      <div id="action-sheet-bg" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); backdrop-filter: blur(4px);"></div>
-      <div id="action-sheet-content" style="position: absolute; bottom: 0; left: 0; width: 100%; background: var(--surface-color, #1e1e1e); border-top-left-radius: 20px; border-top-right-radius: 20px; padding: 20px; box-sizing: border-box; transform: translateY(100%); transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1); max-height: 80vh; overflow-y: auto;">
-        <div style="display: flex; align-items: center; margin-bottom: 15px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 15px;">
-          <img id="as-cover" src="favicon.png" style="width: 52px; height: 52px; border-radius: 8px; margin-right: 15px; object-fit: cover;">
-          <div style="overflow: hidden; flex: 1;">
-            <div id="as-title" style="font-weight: bold; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Название</div>
-            <div id="as-artist" style="color: var(--text-secondary); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Артист</div>
-          </div>
+    <div id="bulk-download-sheet" class="sheet-layer" aria-hidden="true">
+      <button id="bulk-download-backdrop" class="sheet-backdrop" aria-label="Закрыть выбор загрузки"></button>
+      <section id="bulk-download-sheet-content" class="action-sheet bulk-download-sheet" aria-label="Выбор формата загрузки">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <header class="bulk-download-heading"><h2>Скачать коллекцию</h2><p>Выберите, куда и в каком формате сохранить треки.</p></header>
+        <div class="sheet-actions">
+          <button class="as-btn" data-bulk-download="cache"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#drive"></use></svg><span><strong>Кэш приложения</strong><small>Для офлайн‑прослушивания в приложении</small></span></button>
+          <button class="as-btn" data-bulk-download="mp3"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#download"></use></svg><span><strong>MP3</strong><small>Сохранить файлы в папку «Музыка»</small></span></button>
+          <button class="as-btn" data-bulk-download="flac"><svg class="ui-glyph" aria-hidden="true"><use href="ui-icons.svg#album"></use></svg><span><strong>FLAC</strong><small>Без потерь · FLAC или FLAC в M4A</small></span></button>
         </div>
-        <div id="as-actions" style="display: flex; flex-direction: column; gap: 8px;">
-          <button class="as-btn" id="as-btn-track-vibe" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-broadcast" style="font-size: 18px; color: var(--accent-color, #fc3f1d);"></i> <span>Моя Волна по треку</span></button>
-          <button class="as-btn" id="as-btn-like" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-heart" style="font-size: 18px;"></i> <span id="as-like-text">Добавить в коллекцию</span></button>
-          <button class="as-btn" id="as-btn-playlist" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-music-note-list" style="font-size: 18px;"></i> <span>Добавить в плейлист</span></button>
-          <button class="as-btn" id="as-btn-download" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-download" style="font-size: 18px;"></i> <span id="as-download-text">Скачать трек</span></button>
-          <button class="as-btn" id="as-btn-download-cache" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-hdd" style="font-size: 18px;"></i> <span>Скачать в кэш приложения</span></button>
-          <button class="as-btn" id="as-btn-share" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-link-45deg" style="font-size: 20px;"></i> <span>Скопировать ссылку</span></button>
-          <button class="as-btn" id="as-btn-artist" style="background: transparent; border: none; color: #fff; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-person" style="font-size: 18px;"></i> <span>Перейти к артисту</span></button>
-          <button class="as-btn" id="as-btn-report" style="background: transparent; border: none; color: #ffb444; text-align: left; padding: 12px; font-size: 15px; display: flex; align-items: center; gap: 14px; border-radius: 8px; cursor: pointer;"><i class="bi bi-shield-exclamation" style="font-size: 18px;"></i> <span id="as-report-text">Сообщить о цензуре</span></button>
-        </div>
-        <button id="as-btn-cancel" style="width: 100%; background: rgba(255,255,255,0.08); border: none; color: #fff; padding: 14px; border-radius: 12px; margin-top: 15px; font-weight: bold; cursor: pointer;">Отмена</button>
-      </div>
+      </section>
     </div>
 
     <!-- Playlist Chooser Modal -->
@@ -698,7 +683,12 @@
 
     <audio id="audio-player" preload="auto"></audio>
     <audio id="audio-player-preload" preload="auto"></audio>
+    <script src="fck-local.js"></script>
+    <script src="fck-censor.js"></script>
     <script src="yandex.js"></script>
+    <script src="playlist-state.js"></script>
     <script src="app.js"></script>
+    <script src="fck-ui.js"></script>
+    <script src="fck-lyrics.js"></script>
 </body>
 </html>
