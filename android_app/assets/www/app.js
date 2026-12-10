@@ -2800,7 +2800,7 @@ async function resolveVibeBatch(station) {
   return { ...(data || { tracks: [], shadowbanned: false }), station };
 }
 
-async function startVibe() {
+async function startVibe(forceRestart = false) {
   // Without a token Rotor answers every request with 400, and the cold-start
   // guard retries several times before surfacing a generic error. Ask for auth
   // instead: one modal, zero wasted requests.
@@ -2809,10 +2809,16 @@ async function startVibe() {
     showToast('Войдите, чтобы запустить Волну', 'bi-person-lock');
     return;
   }
-  if (state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave') && state.queue.length > 0 && state.queueIndex < state.queue.length && activePlayer.getAttribute('src')) {
+  if (!forceRestart && state.queueMode === 'vibe' && (!state.currentStation || state.currentStation === 'user:onyourwave') && state.queue.length > 0 && state.queueIndex < state.queue.length && activePlayer.getAttribute('src')) {
     // If already in standard Vibe mode, just toggle play/pause
     if (state.isPlaying) return activePlayer.pause();
     return activePlayer.play();
+  }
+  if (forceRestart) {
+    resetCrossfadeState();
+    if (typeof YandexClient !== 'undefined' && YandexClient.resetWaveSession) {
+      YandexClient.resetWaveSession();
+    }
   }
   
   // Otherwise, stop current track and start a fresh Vibe session
@@ -7079,7 +7085,7 @@ document.querySelector('.nav-btn[data-target="view-library"]')?.addEventListener
       }
       showToast(activeCount ? 'Настройки Волны применены' : 'Настройки Волны сброшены', 'bi-check2-circle');
       if (state.queueMode === 'vibe' && typeof startVibe === 'function') {
-        try { await startVibe(); } catch (_) {}
+        try { await startVibe(true); } catch (_) {}
       }
     });
   }
@@ -7101,7 +7107,7 @@ document.querySelector('.nav-btn[data-target="view-library"]')?.addEventListener
         }
         state.currentStation = 'user:onyourwave';
         if (typeof startVibe === 'function') {
-          await startVibe();
+          await startVibe(true);
         }
         showToast('Волна обновлена', 'bi-arrow-clockwise');
       } catch (err) {
