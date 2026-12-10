@@ -4849,7 +4849,7 @@ button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible) { ou
   cursor: pointer; transition: transform .18s ease, background .18s ease;
 }
 .wave-card-refresh:active { transform: scale(.93); background: rgba(255,255,255,.16); }
-.wave-card-refresh .ui-glyph { width: 18px; height: 18px; }
+.wave-card-refresh .ui-glyph { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .wave-card-refresh.is-spinning .ui-glyph { animation: wave-refresh-spin .55s linear infinite; }
 @keyframes wave-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
