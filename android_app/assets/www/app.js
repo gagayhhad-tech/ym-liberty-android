@@ -5803,7 +5803,11 @@ function initEqualizerAudioNode() {
   try {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return;
-    eqAudioCtx = new AudioContextClass();
+    try {
+      eqAudioCtx = new AudioContextClass({ latencyHint: 'playback' });
+    } catch (_) {
+      eqAudioCtx = new AudioContextClass();
+    }
 
     eqFilters = EQ_FREQUENCIES.map((freq, idx) => {
       const filter = eqAudioCtx.createBiquadFilter();
@@ -5839,9 +5843,11 @@ function initEqualizerAudioNode() {
 }
 
 function ensureVibeAudioAnalysis() {
+  // Never hijack <audio> into software Web Audio unless the user enabled EQ.
+  // Keeping native <audio> playback eliminates crackling, pops, and high CPU load.
+  if (!eqAudioCtx) return;
   try {
-    if (!eqAudioCtx) initEqualizerAudioNode();
-    if (eqAudioCtx && eqAudioCtx.state === 'suspended') {
+    if (eqAudioCtx.state === 'suspended') {
       eqAudioCtx.resume().catch(() => {});
     }
     if (eqAudioCtx && !vibeAuraAnalyser) {
