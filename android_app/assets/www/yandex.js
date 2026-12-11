@@ -316,7 +316,50 @@ const YandexClient = {
       };
     }
 
-    // 2. Official Track Download Info
+    // 2. Modern signed /get-file-info (transports=raw): 1-step direct stream,
+    // real 320 kbps / FLAC-MP4, and bypasses legacy download-info promo stubs.
+    const targetBitrate = requestedQuality || parseInt(localStorage.getItem('ym_audio_quality') || '320', 10);
+    const wantsLossless = targetBitrate >= 1000;
+    if (token) {
+      try {
+        const ts = Math.floor(Date.now() / 1000);
+        const quality = wantsLossless ? 'lossless' : (targetBitrate >= 256 ? 'hq' : 'nq');
+        const codecs = wantsLossless ? 'flac,flac-mp4,mp3' : 'mp3';
+        const transports = 'raw';
+        const sign = hmacSha256Base64(
+          `${ts}${idStr}${quality}${codecs.replaceAll(',', '')}${transports}`,
+          'kzqU4XhfCaY6B6JTHODeq5'
+        ).slice(0, -1);
+        const fileInfoUrl = `https://api.music.yandex.net/get-file-info?ts=${ts}&trackId=${encodeURIComponent(idStr)}&quality=${quality}&codecs=${encodeURIComponent(codecs)}&transports=${transports}&sign=${encodeURIComponent(sign)}`;
+        const fiRes = await yandexFetch(fileInfoUrl, {
+          headers: {
+            ...this.getHeaders(token),
+            'X-Yandex-Music-Client': 'YandexMusicDesktopAppWindows/2.2.0',
+            'X-Yandex-Music-Frontend': 'new',
+            'X-Yandex-Music-Without-Invocation-Info': '1',
+            Accept: 'application/json'
+          }
+        });
+        if (fiRes.ok) {
+          const fiData = await fiRes.json();
+          const info = fiData && fiData.downloadInfo;
+          if (info && info.url && info.transport !== 'encraw' && !info.key) {
+            yandexDiag(`stream ready (file-info) track=${idStr} codec=${info.codec || 'unknown'} bitrate=${info.bitrate || 0}`);
+            return {
+              trackId: idStr,
+              streamUrl: await resolveYandexAudio(info.url),
+              isLiberty: false,
+              codec: info.codec || '',
+              bitrate: info.bitrate || 0
+            };
+          }
+        }
+      } catch (e) {
+        yandexDiag(`file-info stream fallback track=${idStr}: ${e?.message || e}`);
+      }
+    }
+
+    // 3. Legacy Official Track Download Info (fallback)
     const res = await yandexFetch(`https://api.music.yandex.net/tracks/${idStr}/download-info`, {
       headers: this.getHeaders(token)
     });
@@ -328,7 +371,6 @@ const YandexClient = {
     if (!options.length) throw new Error('No download info available');
     const nonPreviewOptions = options.filter(o => !o.preview);
     const fullOptions = nonPreviewOptions.length ? nonPreviewOptions : options;
-    const targetBitrate = requestedQuality || parseInt(localStorage.getItem('ym_audio_quality') || '320', 10);
 
     // Yandex ships mp3 and flac variants. Pick the best option for the requested
     // quality without ever ending up with a codec/URL mismatch: the endpoint is
@@ -336,7 +378,6 @@ const YandexClient = {
     const byCodec = (codec) => fullOptions.filter(o => o.codec === codec);
     const mp3Options = byCodec('mp3');
     const flacOptions = byCodec('flac');
-    const wantsLossless = targetBitrate >= 1000; // UI exposes 320/192/128 plus FLAC
 
     let pool;
     if (wantsLossless && flacOptions.length > 0) {

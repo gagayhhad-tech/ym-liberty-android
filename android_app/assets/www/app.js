@@ -973,8 +973,36 @@ function getNextTrack() {
   }
 }
 
+let preloadTimer = null;
+function schedulePreloadNextTrack(delayMs = 500) {
+  if (preloadTimer) clearTimeout(preloadTimer);
+  preloadTimer = setTimeout(() => {
+    preloadTimer = null;
+    preloadNextTrack();
+  }, delayMs);
+}
+
+async function safeStartPlayback(player, reqId) {
+  player.volume = 1;
+  try {
+    await player.play();
+    return true;
+  } catch (err) {
+    if (reqId !== playbackRequestId) return false;
+    if (err && err.name === 'AbortError') {
+      await new Promise(r => setTimeout(r, 140));
+      if (reqId !== playbackRequestId) return false;
+      await player.play();
+      return true;
+    }
+    throw err;
+  }
+}
+
 async function preloadNextTrack() {
   if (state.mediaStopped) return;
+  const reqAtStart = playbackRequestId;
+  const targetPlayer = preloadPlayer;
   try {
     if (state.queueMode === 'downloads') return;
     if (!state.token) return;
@@ -1028,12 +1056,16 @@ async function preloadNextTrack() {
 
     preloadPromise = (async () => {
       const data = nextTrack.offlineUrl ? {streamUrl:nextTrack.offlineUrl,isLiberty:nextTrack.isLiberty,audioSource:nextTrack.audioSource} : await fetchTrackStream(nextId);
+      if (reqAtStart !== playbackRequestId || targetPlayer !== preloadPlayer) return;
       if (data && data.streamUrl && preloadedTrack && preloadedTrack.id === nextId) {
         preloadedTrack.streamUrl = data.streamUrl;
         preloadedTrack.isLiberty = Boolean(data.isLiberty);
         preloadedTrack.audioSource = data.audioSource;
-        preloadPlayer.src = data.streamUrl;
-        preloadPlayer.load(); // Buffers beginning of the next track!
+        targetPlayer.pause();
+        targetPlayer.currentTime = 0;
+        targetPlayer.volume = 1;
+        targetPlayer.src = data.streamUrl;
+        targetPlayer.load(); // Buffers beginning of the next track!
       }
     })();
     await preloadPromise;
@@ -1231,7 +1263,7 @@ function finishCrossfade(outgoingPlayer, incomingPlayer, nextTrackInfo) {
 
   state.isPlaying = true;
   updatePlayButtons();
-  setTimeout(preloadNextTrack, 600);
+  schedulePreloadNextTrack(600);
 }
 
 function pickNextShuffleIndex() {
@@ -1544,6 +1576,7 @@ if (queuePanel) {
 async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId, rawTrack) {
   clearNoisyAutoResume();
   resetCrossfadeState();
+  if (preloadTimer) { clearTimeout(preloadTimer); preloadTimer = null; }
   const idStr = String(id);
   if (state.queue[state.queueIndex]?.playNext && String(state.queue[state.queueIndex].id) === idStr) delete state.queue[state.queueIndex].playNext;
   state.mediaStopped = false;
@@ -1598,28 +1631,33 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
         if (playbackRequest !== playbackRequestId) return;
       }
       
-      if (preloadPlayer.src && preloadedTrack.streamUrl) {
-        activePlayer.pause();
-        activePlayer.currentTime = 0;
-        activePlayer.removeAttribute('src');
+      if (preloadPlayer.src && preloadedTrack.streamUrl && !preloadPlayer.error) {
+        const oldPlayer = activePlayer;
+        const nextPlayer = preloadPlayer;
+        oldPlayer.pause();
+        try { oldPlayer.currentTime = 0; } catch (_) {}
+        oldPlayer.removeAttribute('src');
+        try { oldPlayer.load(); } catch (_) {}
         
-        const temp = activePlayer;
-        activePlayer = preloadPlayer;
-        preloadPlayer = temp;
+        activePlayer = nextPlayer;
+        preloadPlayer = oldPlayer;
+        try { activePlayer.currentTime = 0; } catch (_) {}
+        activePlayer.volume = 1;
         
         applyResolvedAudioSource(idStr, preloadedTrack);
         preloadedTrack = null;
         preloadPromise = null;
         
-        await activePlayer.play();
-        if (playbackRequest !== playbackRequestId) return;
+        const started = await safeStartPlayback(activePlayer, playbackRequest);
+        if (!started || playbackRequest !== playbackRequestId) return;
         state.isPlaying = true;
         updatePlayButtons();
         
-        setTimeout(preloadNextTrack, 500);
+        schedulePreloadNextTrack(500);
         return;
       }
     } catch(e) {
+      if (playbackRequest !== playbackRequestId) return;
       console.warn("Preloaded switch fallback:", e);
     }
   }
@@ -1628,8 +1666,10 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
   try {
     preloadPlayer.pause();
     preloadPlayer.removeAttribute('src');
+    try { preloadPlayer.load(); } catch (_) {}
     preloadedTrack = null;
     preloadPromise = null;
+    activePlayer.pause();
     
     const data = await fetchTrackStream(idStr);
     if (playbackRequest !== playbackRequestId) return;
@@ -1640,12 +1680,13 @@ async function playTrack(id, title, artist, cover, explicit, isLiberty, artistId
     
     applyResolvedAudioSource(idStr, data);
     activePlayer.src = data.streamUrl;
-    await activePlayer.play();
-    if (playbackRequest !== playbackRequestId) return;
+    activePlayer.load();
+    const started = await safeStartPlayback(activePlayer, playbackRequest);
+    if (!started || playbackRequest !== playbackRequestId) return;
     state.isPlaying = true;
     updatePlayButtons();
     
-    setTimeout(preloadNextTrack, 500);
+    schedulePreloadNextTrack(500);
   } catch (e) {
     if (playbackRequest !== playbackRequestId) return;
     if (e.name === 'AbortError') { state.isPlaying = false; updatePlayButtons(); return; }
